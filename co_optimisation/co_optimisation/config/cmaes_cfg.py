@@ -198,9 +198,9 @@ class QuadrupedALLCMAESCfg(QuadrupedLLCMAESCfg):
         "ActuatorAdequacyFilter": {
             "stiffness": {"abad": 40.0, "hip": 40.0, "knee": 50.0},
             "peak_factor": 3.141592653589793,  # pi / (8 beta) / 0.25 at a trot duty factor beta of 0.5
-            "max_peak_load": {"hip": 1.0, "knee": 1.0},
+            "max_peak_load": {"abad": 1.0, "hip": 1.0, "knee": 1.0},
             "max_sag_rad": {"hip": 0.10, "knee": 0.16},
-            "min_velocity": {"hip": 8.5, "knee": 15.0},
+            "min_velocity": {"abad": 8.5, "hip": 8.5, "knee": 15.0},
         },
     }
     design_search: str = "actuator_leg_geometry"
