@@ -1063,18 +1063,23 @@ class FixedDesignGenerator(DesignGeneratorBase):
     scale or offset kind of every CMAES_PARAM_KEYS entry and the thigh_bend_offset range that
     _lean_max reads, both as train.py gave them to the run. Gain scales among *parameters* are
     applied to the specification's gains, so a replayed design keeps the gains its search applied.
+
+    *picks* maps a joint group to the catalogue name of the actuator to be evaluated.
+    None, the default, keeps the baseline's actuator at every group.
+    A caller replaying a specific design opts in by passing the actuator picks.
     """
 
-    def __init__(self, parameters: dict[str, float], **kwargs):
+    def __init__(self, parameters: dict[str, float], picks: dict[str, str] | None = None, **kwargs):
         super().__init__(num_individuals=1, **kwargs)
         self.parameters = dict(parameters)
+        self.picks = dict(picks) if picks else None
 
     def generate_population(self, generation: int):
         return self._build_population(generation, range(self.num_individuals))
 
     def _generate_individual(self, generation: int, idx: int):
         self._current_parameters = dict(self.parameters)
-        spec = self._spec_from_parameters(self.parameters)
+        spec = self._spec_from_parameters(self.parameters, self.picks)
         return spec, self._actuator_params(spec, self.parameters)
 
 
