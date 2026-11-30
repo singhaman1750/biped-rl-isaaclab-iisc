@@ -183,12 +183,16 @@ class BipedLLCMAESCfg(CMAESCfg):
 @configclass
 class BipedALLCMAESCfg(BipedLLCMAESCfg):
     """The biped's actuator and link length search. ActuatorAdequacyFilter scores the four joint classes against the
-    environment's stiffness, environments/assets/config/solefoot_identified_cfg.py, and refuses nothing until its
-    thresholds are calibrated, /ws/plans/quadruped_copt_improvement2.md section 6.1."""
+    environment's stiffness, environments/assets/config/solefoot_identified_cfg.py, with thresholds calibrated
+    against training runs over the box below. The abduction and hip loads do not vary with the geometry, so their
+    0.10 holds over any box. The knee load grows with the leg length and lean, and 0.50 admits every link length
+    design of the TRON1 knee while refusing the knee loads at which trained designs lost fitness and survival, so
+    at the longest legs of the box the search must pick a stronger knee than the TRON1's.
+    """
 
     param_ranges: dict = {
-        "thigh_length_scale": ("scale", (0.65, 1.35)),
-        "shank_length_scale": ("scale", (0.65, 1.35)),
+        "thigh_length_scale": ("scale", (0.5, 1.5)),
+        "shank_length_scale": ("scale", (0.5, 1.5)),
         "thigh_bend_offset": ("offset", (-0.3, 0.3)),
         "knee_bend_offset": ("offset", (-0.5, 0.5)),
     }
@@ -199,7 +203,7 @@ class BipedALLCMAESCfg(BipedLLCMAESCfg):
         "ActuatorAdequacyFilter": {
             "stiffness": {"abad": 55.0, "hip": 80.0, "knee": 60.0, "ankle": 10.0},
             "peak_factor": 2.0,  # single support, the whole weight on one foot
-            "max_peak_load": {"abad": 0.10, "hip": 0.10, "knee": 0.60},
+            "max_peak_load": {"abad": 0.10, "hip": 0.10, "knee": 0.50},
             "min_velocity": {"abad": 10.0, "hip": 10.0, "knee": 12.0, "ankle": 20.0},
         },
     }
@@ -221,14 +225,12 @@ class BipedALLCMAESCfg(BipedLLCMAESCfg):
 
 
 # The servo gain scales of the actuator, gain and link length searches, multiplying the baseline specification's
-# <group>_stiffness and <group>_damping, DesignSpec's own fields and not the picked actuator's. The explicit servo's
-# stable region is closed downward, so a lower scale cannot destabilise a stable design while a higher one can, and
-# the biped's baseline abduction damping already lies outside it at many poses by the linear model of
-# tron1-rl-isaaclab-cozum/plans/w_eta_optimisation.md section 3.6, hence the narrower upper bound on damping.
+# <group>_stiffness and <group>_damping, DesignSpec's own fields and not the picked actuator's. The window is wide
+# enough that CMA-ES does not push a gain to its bounds.
 _GAIN_SCALE_RANGES: dict = {
     f"{group}_{gain}_scale": ("scale", bounds)
     for group in ("abad", "hip", "knee", "ankle")
-    for gain, bounds in (("stiffness", (0.5, 1.5)), ("damping", (0.5, 1.25)))
+    for gain, bounds in (("stiffness", (0.25, 2.5)), ("damping", (0.25, 2.5)))
 }
 
 
