@@ -439,6 +439,11 @@ class DataLogger:
             "commanded_angular_velocity": [],
             "gait_command": [],
             "latent_space_output": [],
+            # The policy's own quantities, computed from the observation each action was taken on.
+            "policy_actions": [],
+            "policy_value": [],
+            "estimator_output": [],
+            "estimator_target": [],
             "feet_contact_forces": [],
             "feet_velocities": [],
             "feet_quaternions": [],
@@ -462,6 +467,8 @@ class DataLogger:
         self.reward_weights = {}
         self._envelope = None
         self._action_slots = None
+        # The observation groups the network reads, logged as obs_<group>, resolved on the first step.
+        self._obs_groups = None
 
     def log_link_properties(self, usd_path: Union[list, str]):
         """Log the mass and size of each link from the USD file.
@@ -523,12 +530,33 @@ class DataLogger:
         else:
             print(f"[WARNING] No links with RigidBodyAPI found in USD: {usd_path}")
 
-    def log(self, env: ManagerBasedRLEnv, asset_cfg: SceneEntityCfg):
-        """Log data from the environment.
+    def log(
+        self,
+        env: ManagerBasedRLEnv,
+        asset_cfg: SceneEntityCfg,
+        actor_critic=None,
+        obs=None,
+        actions: torch.Tensor | None = None,
+        value: torch.Tensor | None = None,
+        estimator_output: torch.Tensor | None = None,
+        latent: torch.Tensor | None = None,
+        rewards: torch.Tensor | None = None,
+    ):
+        """Log one step, the environment's state after it and the policy's quantities that produced it.
         Args:
             env: The simulation environment.
             asset_cfg: The configuration for the robot asset.
+            actor_critic: The policy module, whose observation groups and estimator target are read.
+            obs: The observation the actions were computed from, before the step replaced it.
+            actions: The policy's actions for the step.
+            value: The critic's value of obs.
+            estimator_output: The estimator's output for obs, where the policy has an estimator.
+            latent: The latent of a HIMPPO policy.
+            rewards: The total reward the step returned.
         """
+        self._log_policy(actor_critic, obs, actions, value, estimator_output, latent)
+        if rewards is not None:
+            self.log_reward(rewards, env)
         asset = env.scene[asset_cfg.name]
 
         self.data["joint_velocities"].append(asset.data.joint_vel.cpu().numpy())
@@ -690,6 +718,29 @@ class DataLogger:
             self.data["episode_time_outs"].append(
                 termination_manager.time_outs.cpu().numpy()
             )
+
+    def _log_policy(self, actor_critic, obs, actions, value, estimator_output, latent) -> None:
+        """The policy's actions, value, estimator output and target and observation groups for one step.
+
+        Every observation group the networks read is stored as obs_<group>, except the critic group, ten
+        frames of the full privileged state, left out for its size.
+        """
+        for key, tensor in (("policy_actions", actions), ("policy_value", value),
+                            ("estimator_output", estimator_output), ("latent_space_output", latent)):
+            if tensor is not None:
+                self.data[key].append(tensor.cpu().numpy())
+        if obs is None or actor_critic is None:
+            return
+        if hasattr(actor_critic, "get_estimator_target"):
+            self.data["estimator_target"].append(actor_critic.get_estimator_target(obs).cpu().numpy())
+        # The groups depend on the network loaded, so their keys are created once, on the first step.
+        if self._obs_groups is None:
+            groups = {g for names in getattr(actor_critic, "obs_groups", {}).values() for g in names}
+            self._obs_groups = sorted(groups & set(obs.keys()) - {"critic"})
+            for group in self._obs_groups:
+                self.data[f"obs_{group}"] = []
+        for group in self._obs_groups:
+            self.data[f"obs_{group}"].append(obs[group].cpu().numpy())
 
     @staticmethod
     def _to_base_frame(vectors: torch.Tensor, yaw_quat: torch.Tensor) -> torch.Tensor:
@@ -1057,9 +1108,6 @@ class DataLogger:
                     self.data_reward[term_name] = []
                 self.data_reward[term_name].append(step_reward[:, term_idx].cpu().numpy())
 
-    def log_latent(self, latent):
-        self.data["latent_space_output"].append(latent.cpu().numpy())
-
     def plot(self):
         data = {}
         for key, item in self.data.items():
@@ -1355,23 +1403,33 @@ def main():
     obs = env.get_observations()
 
     # simulate environment
+    actor_critic = ppo_runner.alg.policy
     i = 0
     while simulation_app.is_running():
         # run everything in inference mode
-        actions = None
-        latent = None
         with torch.inference_mode():
-            if args_cli.policy_type == "HIMPPO":
-                actions, latent = policy(obs)
-            else:
-                actions = policy(obs)
+            # One pass of the actor, with the estimator where the policy has one, and one of the critic,
+            # on the observation the action is computed from. HIMPPO returns its latent beside the
+            # action and the COPT policies their estimator output, None without an estimator.
+            output = policy(obs)
+            actions, extra = output if isinstance(output, tuple) else (output, None)
+            value = actor_critic.evaluate(obs)
+            step_obs = obs
             # env stepping
             obs, rewards, dones, infos = env.step(actions)
             # log data
-            data_logger.log(env.unwrapped, SceneEntityCfg("robot"))
-            data_logger.log_reward(rewards, env.unwrapped)
-            if args_cli.policy_type == "HIMPPO":
-                data_logger.log_latent(latent)
+            himppo = args_cli.policy_type == "HIMPPO"
+            data_logger.log(
+                env.unwrapped,
+                SceneEntityCfg("robot"),
+                actor_critic=actor_critic,
+                obs=step_obs,
+                actions=actions,
+                value=value,
+                estimator_output=None if himppo else extra,
+                latent=extra if himppo else None,
+                rewards=rewards,
+            )
             i += 1
             if i > args_cli.video_length:
                 break

@@ -1025,7 +1025,7 @@ class CoptOnPolicyRunner(OnPolicyRunner):
                     target = condition[:, :3].to(self.device)
                     alive = torch.ones(env.num_envs, dtype=torch.bool, device=self.device)
                     for t in range(steps):
-                        actions = self.alg.policy.act_inference(obs)
+                        actions, _ = self.alg.policy.act_inference(obs)
                         obs, rewards, dones, _ = self.env.step(actions.to(self.env.device))
                         obs, rewards = obs.to(self.device), rewards.to(self.device)
                         dones = dones.to(self.device).bool()

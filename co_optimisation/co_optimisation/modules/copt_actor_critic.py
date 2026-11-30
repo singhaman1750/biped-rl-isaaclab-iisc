@@ -200,11 +200,14 @@ class CoptMorALActorCritic(ActorCritic):
         self._report_nan({"normalised critic input": critic_obs, "value": value})
         return value
 
-    def act_inference(self, obs: TensorDict) -> torch.Tensor:
-        actor_obs, _ = self._actor_input(obs)
+    def act_inference(self, obs: TensorDict) -> tuple[torch.Tensor, torch.Tensor]:
+        """The mean action and the estimator output it was computed from, as act returns them, so that a
+        caller reading both runs the estimator and the actor once each."""
+        actor_obs, encoder_output = self._actor_input(obs)
+        mean = self.actor(actor_obs)
         if self.state_dependent_std:
-            return self.actor(actor_obs)[..., 0, :]
-        return self.actor(actor_obs)
+            mean = mean[..., 0, :]
+        return mean, encoder_output
 
     def update_normalization(self, obs: TensorDict) -> None:
         # The estimator output is part of the actor input and must therefore
@@ -253,6 +256,11 @@ class CoptActorCritic(ActorCritic):
         report_nan(network_weights(self, ("actor",)))
         report_nan({group: obs[group] for group in self.obs_groups["policy"]})
         return super().act(obs, **kwargs), None
+
+    def act_inference(self, obs: TensorDict) -> tuple[torch.Tensor, None]:
+        """The mean action and None, in the form CoptMorALActorCritic.act_inference returns, this actor
+        having no estimator."""
+        return super().act_inference(obs), None
 
     def evaluate(self, obs: TensorDict, **kwargs: dict[str, Any]) -> torch.Tensor:
         report_nan(network_weights(self, ("critic",)))
