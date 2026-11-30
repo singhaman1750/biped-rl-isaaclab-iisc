@@ -178,9 +178,9 @@ class BipedALLCMAESCfg(BipedLLCMAESCfg):
     thresholds are calibrated, /ws/plans/quadruped_copt_improvement2.md section 6.1."""
 
     param_ranges: dict = {
-        "thigh_length_scale": ("scale", (0.5, 1.5)),
-        "shank_length_scale": ("scale", (0.5, 1.5)),
-        "thigh_bend_offset": ("offset", (-0.50, 0.50)),
+        "thigh_length_scale": ("scale", (0.65, 1.35)),
+        "shank_length_scale": ("scale", (0.65, 1.35)),
+        "thigh_bend_offset": ("offset", (-0.3, 0.3)),
         "knee_bend_offset": ("offset", (-0.5, 0.5)),
     }
 
@@ -227,10 +227,10 @@ class QuadrupedLLCMAESCfg(CMAESCfg):
     tolcat: float | None = 0.05
     shank_foot_gap: float | None = 0.001
     param_ranges: dict = {
-        "thigh_length_scale": ("scale", (0.5, 1.50)),
-        "shank_length_scale": ("scale", (0.5, 1.50)),
-        "thigh_bend_offset": ("offset", (-0.50, 0.50)),
-        "knee_bend_offset": ("offset", (-0.5, 0.5)),
+        "thigh_length_scale": ("scale", (0.65, 1.35)),
+        "shank_length_scale": ("scale", (0.65, 1.35)),
+        "thigh_bend_offset": ("offset", (-0.25, 0.25)),
+        "knee_bend_offset": ("offset", (-0.35, 0.35)),
     }
     ea_late_start: int = 9000
     design_search: str = "leg_geometry"
