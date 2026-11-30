@@ -1638,8 +1638,9 @@ class QuadrupedPFCoptEnvCfg(ManagerBasedRLEnvCfg):
     """Configuration for the test environment"""
 
     # Scene settings
-    # 6144 = 24 * 256, divided by every population train.py builds.
-    scene: QuadrupedPFSceneCfg = QuadrupedPFSceneCfg(num_envs=6400, env_spacing=env_spacing)
+    # 4096 = 64 * 64, 64 environments for each of the 64 designs every quadruped design search evaluates, as the
+    # biped's SFCoptEnvCfg.
+    scene: QuadrupedPFSceneCfg = QuadrupedPFSceneCfg(num_envs=4096, env_spacing=env_spacing)
     # Basic settings
     observations: CoptObservationsCfg = CoptObservationsCfg()
     actions: ActionsCfg = ActionsCfg()

@@ -270,7 +270,9 @@ class QuadrupedPFCoptBlindRoughEnvCfg(QuadrupedPFCoptBaseEnvCfg):
         super().__post_init__()
 
         self.scene.terrain.terrain_type = "generator"
-        self.scene.terrain.terrain_generator = QUADRUPED_ROUGH_TERRAINS_CFG
+        # 64 columns, one per environment of a design, as the biped's SFCoptBlindRoughEnvCfg. The plain
+        # tasks keep QUADRUPED_ROUGH_TERRAINS_CFG's 80.
+        self.scene.terrain.terrain_generator = QUADRUPED_ROUGH_TERRAINS_CFG.replace(num_cols=64)
 
 
 @configclass

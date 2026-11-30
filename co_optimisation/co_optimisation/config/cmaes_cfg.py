@@ -171,6 +171,10 @@ class QuadrupedLLCMAESCfg(CMAESCfg):
     """The quadruped's link length search, tasks Isaac-Quadruped-Copt-*. Tolerances of
     plans/copt_training_refinement.md section 3.9."""
 
+    # 64 designs of 64 environments over QuadrupedPFCoptEnvCfg's 4096 in the CMA-ES phase, as the random phase's
+    # 4096 // late_start_prior_divisor, CMAESCfg's 80 not dividing 4096. QuadrupedALLCMAESCfg and
+    # QuadrupedAGLLCMAESCfg inherit it.
+    num_individuals: int = 64
     tolx: float | None = 0.035
     tolfun: float | None = 0.15
     tolfunhist: float | None = 0.15
@@ -204,6 +208,8 @@ class QuadrupedALLCMAESCfg(QuadrupedLLCMAESCfg):
         },
     }
     design_search: str = "actuator_leg_geometry"
+    # 64 designs of 64 environments over QuadrupedPFCoptEnvCfg's 4096, as BipedALLCMAESCfg.
+    num_individuals: int = 64
 
 
 # The configuration of every design search of each family, as scripts/rsl_rl/train.py selects it by --design_search.
