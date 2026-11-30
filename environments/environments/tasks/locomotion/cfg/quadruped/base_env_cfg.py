@@ -1173,7 +1173,8 @@ class RewardsCfg:
 
     # The abduction joints are the degrees of freedom a policy widens first, to buy a
     # larger support polygon, and this robot's 0.264 m stance is narrow against its
-    # 0.426 m leg. Follows the hip_pos term of Extreme Parkour.
+    # 0.426 m leg. Follows the hip_pos term of Extreme Parkour. CoptRewardsCfg replaces
+    # it by a squared form, context/quadruped_copt_gait_improvement.md section 7.4.
     pen_abad_deviation = RewTerm(
         func=mdp.joint_deviation_l1,
         weight=-0.5,
@@ -1272,7 +1273,7 @@ class CoptRewardsCfg(RewardsCfg):
     )
     feet_air_time = RewTerm(
         func=mdp.feet_air_time_v3,
-        weight=12.0,
+        weight=18.0,
         params={
             "sensor_cfg": SceneEntityCfg("contact_forces", body_names="foot_.*_Link"),
             "command_name": "base_velocity",
@@ -1292,6 +1293,37 @@ class CoptRewardsCfg(RewardsCfg):
             "target_height_frac": 0.10 / 0.35,
             "std": 0.05,
             "tanh_mult": 2.0,
+        },
+    )
+    # Squared abduction deviation, the hip_pos form of Extreme Parkour, equal to the L1
+    # term at -1.5 at the mean torque free abduction of 0.287 rad (-1.5 / 0.287 = 5.2) and
+    # six times cheaper on a corrective placement of 0.05 rad. RewardsCfg keeps the L1 term
+    # at -0.5 for the plain and HIM tasks. context/quadruped_copt_gait_improvement.md 7.4.
+    pen_abad_deviation = RewTerm(
+        func=mdp.joint_deviation_l2,
+        weight=-5.0,
+        params={"asset_cfg": SceneEntityCfg("robot", joint_names=[".._hip_joint"])},
+    )
+    # The action rate and smoothness prices of this repository's August configuration,
+    # pricing the high cadence of run 2026-11-25_07-05-47. RewardsCfg keeps -0.01 and
+    # -0.01 for the plain and HIM tasks. context/quadruped_copt_gait_improvement.md 7.3.
+    pen_action_rate = RewTerm(func=mdp.action_rate_l2, weight=-0.05)
+    pen_action_smoothness = RewTerm(func=mdp.ActionSmoothnessPenalty, weight=-0.075)
+    # plans/quadruped_copt_improvement3.md section 4.4, arm P1b. RewardsCfg copied legged_gym's penalties while raising
+    # the tracking weight to 10, so the roll and pitch rate moves a step of four toward its canonical ratio and the
+    # landing velocity doubles, with feet_air_time raised to 18 above. The vertical velocity stays at RewardsCfg's -2.0,
+    # its doubled price suppressing the flight phase in arm P1a. RewardsCfg keeps -0.05 and -0.3 for the other tasks.
+    pen_ang_vel_xy = RewTerm(func=mdp.ang_vel_xy_l2, weight=-0.2)
+    pen_foot_landing_vel = RewTerm(
+        func=mdp.foot_landing_vel_v3,
+        weight=-0.6,
+        params={
+            "asset_cfg": SceneEntityCfg("robot", body_names="foot_.*_Link"),
+            "sensor_cfg": SceneEntityCfg("contact_forces", body_names="foot_.*_Link"),
+            "height_sensor_cfg": SceneEntityCfg("height_scanner"),
+            "foot_radius": 0.022,
+            "about_landing_threshold": 0.04,
+            "force_threshold": 1.0,
         },
     )
 

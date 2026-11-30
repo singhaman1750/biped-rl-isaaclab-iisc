@@ -1197,6 +1197,22 @@ def cost_of_transport_exp(
     return torch.exp(-power / torch.clamp(speed, min=min_denominator))
 
 
+def joint_deviation_l2(env: ManagerBasedRLEnv, asset_cfg: SceneEntityCfg = SceneEntityCfg("robot")) -> torch.Tensor:
+    """Penalise joint positions that deviate from the default one, squared.
+
+    The hip_pos form of Extreme Parkour (arXiv 2309.14341). It charges a sustained excursion
+    and leaves a small corrective one nearly free, where Isaac Lab's joint_deviation_l1 has a
+    constant gradient.
+
+    Defect left standing in joint_deviation_l1, read by the quadruped's plain and HIM tasks
+    through RewardsCfg.pen_abad_deviation, is that its constant gradient taxes a corrective
+    lateral placement as heavily per radian as a sustained splay.
+    """
+    asset: Articulation = env.scene[asset_cfg.name]
+    angle = asset.data.joint_pos[:, asset_cfg.joint_ids] - asset.data.default_joint_pos[:, asset_cfg.joint_ids]
+    return torch.sum(torch.square(angle), dim=1)
+
+
 def unbalance_feet_air_time(env: ManagerBasedRLEnv, sensor_cfg: SceneEntityCfg) -> torch.Tensor:
     """Penalize if the feet air time variance exceeds the balance threshold."""
 
