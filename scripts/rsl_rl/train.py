@@ -208,6 +208,13 @@ def _cmaes_cfg(family: str, agent_cfg, log_root_path: str) -> CMAESCfg:
             if args_cli.design_search not in (None, cfg.design_search):
                 raise ValueError(f"--design_search {args_cli.design_search!r} differs from the resumed run's "
                                  f"{cfg.design_search!r}")
+            # A configuration pickled before a field existed resumes on the value every run then used, never on
+            # a class default set since, such as pick_scale_start of BipedALLCMAESCfg.
+            for name, legacy in (("geometry_scale_start", 0.05), ("pick_scale_start", 0.05),
+                                 ("pick_prior_baseline", 0.5), ("reference_actuators", {}),
+                                 ("pick_schedule", "nearest"), ("pick_start_count", 3)):
+                if name not in vars(cfg):
+                    setattr(cfg, name, legacy)
             return cfg
         print(f"[WARNING] No params/cmaes.pkl in {resume_dir}, resuming without CMA-ES tolerances or fine-tune.")
         return without_termination(by_search[design_search]())
@@ -363,6 +370,14 @@ def main():
         design_generator = generator_cls(
             **generator_kwargs,
             sigma0=cmaes_cfg.sigma0,
+            # The initial scales of the random phase and of the categorical block, getattr keeping a
+            # params/cmaes.pkl pickled before 2026-11-25 on the constants it ran with.
+            geometry_scale_start=getattr(cmaes_cfg, "geometry_scale_start", 0.05),
+            pick_scale_start=getattr(cmaes_cfg, "pick_scale_start", 0.05),
+            pick_prior_baseline=getattr(cmaes_cfg, "pick_prior_baseline", 0.5),
+            reference_actuators=dict(getattr(cmaes_cfg, "reference_actuators", None) or {}),
+            pick_schedule=getattr(cmaes_cfg, "pick_schedule", "nearest"),
+            pick_start_count=int(getattr(cmaes_cfg, "pick_start_count", 3)),
             seed=cmaes_cfg.seed,
             late_start=True,
             late_start_it=int(ea_late_start / ea_update_interval),
@@ -372,6 +387,11 @@ def main():
             **termination,
         )
         population_sizes = (late_start_pop_size, _num_individuals)
+        # actuatorRatioObs reads 0 without a reference, so an agent that reads it needs CMAESCfg.reference_actuators.
+        if any("actuatorRatioObs" in groups for groups in agent_cfg.obs_groups.values()) and not (
+            getattr(cmaes_cfg, "reference_actuators", None)
+        ):
+            raise ValueError("the agent reads actuatorRatioObs but CMAESCfg.reference_actuators names no reference")
         if cmaes_cfg.shank_foot_gap is not None:
             design_generator.builder_kwargs = {"shank_foot_gap": cmaes_cfg.shank_foot_gap}
         # Environment i runs design i % population size and fitness is averaged per

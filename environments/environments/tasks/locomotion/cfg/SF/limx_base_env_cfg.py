@@ -367,6 +367,18 @@ class ObservationsCfg:
             self.concatenate_terms = True
 
     @configclass
+    class ActuatorRatioCfg(ActuatorCfg):
+        """ActuatorCfg with every term the natural log of its value over the reference actuator's,
+        CMAESCfg.reference_actuators, 0 at the reference. Read through obs_groups by the actuator search's agent
+        configurations. See /ws/plans/copt_improvement.md section 7.3."""
+
+        def __post_init__(self):
+            super().__post_init__()
+            for term in (self.actuator_effort_limit, self.actuator_velocity_limit, self.actuator_mass,
+                         self.actuator_radius, self.actuator_length):
+                term.params = {**term.params, "log_reference": True}
+
+    @configclass
     class PrivilegedDynamicsCfg(ObsGroup):
         """The dynamic state, formerly predictedPrivilegedObs."""
 
@@ -457,6 +469,7 @@ class ObservationsCfg:
     commands: CommandsObsCfg = CommandsObsCfg()
     morphologyObs: MorphologyCfg | None = None
     actuatorObs: ActuatorCfg | None = None
+    actuatorRatioObs: ActuatorRatioCfg | None = None
     privilegedDynamicsObs: PrivilegedDynamicsCfg | None = None
     historyObs: HistoryObsCfg | None = None
     estimatorGT: EstimatorGTCfg | None = None
@@ -1475,6 +1488,7 @@ class SFCoptEnvCfg(ManagerBasedRLEnvCfg):
         # SFEnvCfg is unaffected.
         self.observations.morphologyObs = ObservationsCfg.MorphologyCfg()
         self.observations.actuatorObs = ObservationsCfg.ActuatorCfg()
+        self.observations.actuatorRatioObs = ObservationsCfg.ActuatorRatioCfg()
         self.observations.privilegedDynamicsObs = ObservationsCfg.PrivilegedDynamicsCfg()
         self.observations.historyObs = ObservationsCfg.HistoryObsCfg()
         self.observations.estimatorGT = ObservationsCfg.EstimatorGTCfg()

@@ -500,6 +500,18 @@ class CoptObservationsCfg:
             self.concatenate_terms = True
 
     @configclass
+    class ActuatorRatioCfg(ActuatorCfg):
+        """ActuatorCfg with every term the natural log of its value over the reference actuator's,
+        CMAESCfg.reference_actuators, 0 at the reference. Read through obs_groups by the actuator search's agent
+        configurations. See /ws/plans/copt_improvement.md section 7.3."""
+
+        def __post_init__(self):
+            super().__post_init__()
+            for term in (self.actuator_effort_limit, self.actuator_velocity_limit, self.actuator_mass,
+                         self.actuator_radius, self.actuator_length):
+                term.params = {**term.params, "log_reference": True}
+
+    @configclass
     class PrivilegedDynamicsCfg(ObsGroup):
         """The dynamic state whose only reader is now being the estimator target named by obs_groups["gtEncoderOut"]."""
 
@@ -697,6 +709,7 @@ class CoptObservationsCfg:
     commands: CommandsObsCfg = CommandsObsCfg()
     morphologyObs: MorphologyCfg = MorphologyCfg()
     actuatorObs: ActuatorCfg = ActuatorCfg()
+    actuatorRatioObs: ActuatorRatioCfg = ActuatorRatioCfg()
     privilegedDynamicsObs: PrivilegedDynamicsCfg = PrivilegedDynamicsCfg()
     # historyObs: HistoryObsCfg = HistoryObsCfg()
 

@@ -106,23 +106,27 @@ class PFQuadrupedCoptMorALPPORunnerCfg(PFQuadrupedPPORunnerCfg):
 
 @configclass
 class PFQuadrupedCoptALLPPORunnerCfg(PFQuadrupedCoptPPORunnerCfg):
-    """PFQuadrupedCoptPPORunnerCfg for the actuator and link length search, the actor reading the true actuator
-    beside the true morphology and the critic reading the actuator group."""
+    """PFQuadrupedCoptPPORunnerCfg for the actuator and link length search, the actor reading the actuator as the
+    log of its values over the reference actuator's, actuatorRatioObs, beside the true morphology, and the critic
+    reading the same group."""
 
     obs_groups: dict[str, list[str]] = {
-        "policy": ["policy", "morphologyObs", "actuatorObs"],
-        "critic": ["critic", "actuatorObs"],
+        "policy": ["policy", "morphologyObs", "actuatorRatioObs"],
+        "critic": ["critic", "actuatorRatioObs"],
     }
 
 
 @configclass
 class PFQuadrupedCoptMorALALLPPORunnerCfg(PFQuadrupedCoptMorALPPORunnerCfg):
-    """PFQuadrupedCoptMorALPPORunnerCfg for the actuator and link length search, the critic reading the actuator
-    group and the estimator regressing it beside the morphology."""
+    """PFQuadrupedCoptMorALPPORunnerCfg for the actuator and link length search, the actor and the critic reading the
+    actuator as the log of its values over the reference actuator's, actuatorRatioObs, and the estimator regressing
+    the morphology alone."""
 
     obs_groups: dict[str, list[str]] = {
-        "policy": ["policy", "actuatorObs"],
-        "critic": ["critic", "actuatorObs"],
+        "policy": ["policy", "actuatorRatioObs"],
+        "critic": ["critic", "actuatorRatioObs"],
+        "encoderIn": ["policy"],
+        "gtEncoderOut": ["morphologyObs"],
         "encoderIn": ["policy"],
         "gtEncoderOut": ["morphologyObs"],
     }

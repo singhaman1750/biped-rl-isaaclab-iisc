@@ -261,6 +261,10 @@ _SIM_WRITE_THROUGH = {
 # first write, so an actuator no design has written carries none and its observation reads the term's default.
 _RECORD_ONLY = ("housing_mass", "housing_radius", "housing_length")
 
+# The reference actuator's values, keyed with usd_generator.REFERENCE_PREFIX, record only like the housing and
+# read by mdp.robot_actuator_property with log_reference. See /ws/plans/copt_improvement.md section 7.3.
+_REFERENCE_PREFIX = "reference_"
+
 
 def _record_tensor(actuator, attr_name: str) -> torch.Tensor:
     """The record attribute as a per environment tensor shaped like effort_limit, created on first use."""
@@ -316,7 +320,7 @@ def apply_actuator_params(
                 elif attr_name in _ENVELOPE_SCALARS:
                     _promote_envelope_scalar(actuator, attr_name)[env_idx, :] = value
                     touched.add(attr_name)
-                elif attr_name in _RECORD_ONLY:
+                elif attr_name in _RECORD_ONLY or attr_name.startswith(_REFERENCE_PREFIX):
                     # The round robin reaches every environment, so no NaN of the initial fill survives the call.
                     _record_tensor(actuator, attr_name)[env_idx, :] = value
                     touched.add(attr_name)

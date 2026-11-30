@@ -524,6 +524,26 @@ HOUSING_PARAM_KEYS: dict[str, tuple[str, float]] = {
     "housing_length": ("length", 1.0),
 }
 
+# The observed quantities of a pick that a reference actuator scales, CMAESCfg.reference_actuators. Each pick
+# carries the reference's value of each as REFERENCE_PREFIX + key beside its own, written per environment by
+# co_optimisation/utils/respawn.py apply_actuator_params and read by mdp.robot_actuator_property with
+# log_reference.
+REFERENCE_PARAM_KEYS: tuple[str, ...] = (
+    "effort_limit", "velocity_limit", "housing_mass", "housing_radius", "housing_length",
+)
+REFERENCE_PREFIX = "reference_"
+
+
+def _housing_params(actuator) -> dict[str, float]:
+    """The HOUSING_PARAM_KEYS values of a catalogue entry, those it states."""
+    out = {}
+    for key, (attr, factor) in HOUSING_PARAM_KEYS.items():
+        value = getattr(actuator, attr, None)
+        if value is not None:
+            out[key] = factor * float(value)
+    return out
+
+
 # The per-group servo gain scales, which _actuator_params consumes rather than the specification.
 GAIN_PARAM_KEYS: tuple[str, ...] = (
     "abad_stiffness_scale", "abad_damping_scale", "hip_stiffness_scale", "hip_damping_scale",
@@ -926,10 +946,11 @@ class DesignGeneratorBase(ABC):
         for group, actuator in zip(self.family.groups, spec.actuators()):
             params = actuator.sim_params()
             params["velocity_limit_sim"] = VELOCITY_LIMIT_SIM_FACTOR * params["velocity_limit"]
-            for key, (attr, factor) in HOUSING_PARAM_KEYS.items():
-                value = getattr(actuator, attr, None)
-                if value is not None:
-                    params[key] = factor * float(value)
+            params.update(_housing_params(actuator))
+            # The reference actuator's values, CMAESCfg.reference_actuators, None for a generator without one.
+            reference = (getattr(self, "_reference_params", None) or {}).get(group)
+            if reference is not None:
+                params.update({REFERENCE_PREFIX + key: value for key, value in reference.items()})
             for name in GAIN_PARAM_KEYS:
                 field = SPEC_PARAM_FIELDS[name]
                 if name in (parameters or {}) and field.startswith(f"{group}_") and hasattr(spec, field):
@@ -1096,6 +1117,12 @@ class CMAESDesignGenerator(DesignGeneratorBase):
         tolcat: float | None = None,
         filters: list[str] | None = None,
         filter_params: dict | None = None,
+        geometry_scale_start: float = 0.05,
+        pick_scale_start: float = 0.05,
+        pick_prior_baseline: float = 0.5,
+        reference_actuators: dict[str, str] | None = None,
+        pick_schedule: str = "nearest",
+        pick_start_count: int = 3,
     ) -> None:
         super().__init__(
             family=family,
@@ -1106,6 +1133,32 @@ class CMAESDesignGenerator(DesignGeneratorBase):
             filters=filters,
             filter_params=filter_params,
         )
+        # The initial scales of the continuous and the categorical blocks, CMAESCfg.geometry_scale_start,
+        # pick_scale_start and pick_prior_baseline. The defaults are the constants every run before
+        # 2026-11-25 used. See /ws/plans/copt_improvement.md section 6.2.
+        for name, value in (("geometry_scale_start", geometry_scale_start), ("pick_scale_start", pick_scale_start)):
+            if not 0.0 < float(value) <= 1.0:
+                raise ValueError(f"{name} must lie in (0, 1], got {value}")
+        if not 0.0 < float(pick_prior_baseline) < 1.0:
+            raise ValueError(f"pick_prior_baseline must lie in (0, 1), got {pick_prior_baseline}")
+        self._geometry_scale_start = float(geometry_scale_start)
+        self._pick_scale_start = float(pick_scale_start)
+        self._pick_prior_baseline = float(pick_prior_baseline)
+        # The reference actuator of every group, CMAESCfg.reference_actuators, None attaching no reference.
+        self._reference_params = (
+            self._resolve_reference_actuators(reference_actuators) if reference_actuators else None
+        )
+        self._reference_names = dict(reference_actuators or {})
+        # How the random phase widens the actuator choice, CMAESCfg.pick_schedule and pick_start_count.
+        if pick_schedule not in ("nearest", "window_from_reference"):
+            raise ValueError(f"pick_schedule must be 'nearest' or 'window_from_reference', got {pick_schedule!r}")
+        if pick_schedule == "window_from_reference" and not self._reference_params:
+            raise ValueError("pick_schedule 'window_from_reference' needs reference_actuators")
+        if int(pick_start_count) < 1:
+            raise ValueError(f"pick_start_count must be at least 1, got {pick_start_count}")
+        self._pick_schedule = pick_schedule
+        self._pick_start_count = int(pick_start_count)
+        self._window_cache: dict[str, tuple[list[list[str]], list[list[str]]]] = {}
         # pycma's tolerances, see plans/copt_training_refinement.md section 3. None, the default,
         # leaves pycma's 1e-11, 1e-11 and 1e-12, as every run before 2026-10-28.
         self._tolerances: dict[str, float] = {
@@ -1179,6 +1232,27 @@ class CMAESDesignGenerator(DesignGeneratorBase):
         x0 = np.array([self._initial_value(k) for k in self.param_keys]) - lo
         # A zero-width range pins its parameter wherever the mean sits, so it keeps the former 0.5.
         return np.divide(x0, span, out=np.full(self.num_params, 0.5), where=span > 0)
+
+    def _resolve_reference_actuators(self, names: dict[str, str]) -> dict[str, dict[str, float]]:
+        """The REFERENCE_PARAM_KEYS values of the simulation-complete catalogue entry named for every joint group,
+        computed exactly as _actuator_params computes a pick's, so that a pick equal to its reference reads 0."""
+        catalog = {a.name: a for a in self.family.catalog()}
+        groups = list(self.family.groups)
+        if sorted(names) != sorted(groups):
+            raise ValueError(f"reference_actuators must name every joint group of the {self.family.name}, "
+                             f"{groups}, got {sorted(names)}")
+        out: dict[str, dict[str, float]] = {}
+        for group in groups:
+            name = names[group]
+            if name not in catalog:
+                raise ValueError(f"reference actuator {name!r} of group {group!r} is not a simulation-complete "
+                                 f"entry of the {self.family.name} catalogue, {sorted(catalog)}")
+            values = {**catalog[name].sim_params(), **_housing_params(catalog[name])}
+            missing = [key for key in REFERENCE_PARAM_KEYS if key not in values]
+            if missing:
+                raise ValueError(f"reference actuator {name!r} states no {missing}")
+            out[group] = {key: float(values[key]) for key in REFERENCE_PARAM_KEYS}
+        return out
 
     def _check_dimension(self) -> None:
         assert self._es.N == self.num_params, (
@@ -1347,7 +1421,8 @@ class GrowingDesignDistCMAESDesignGenerator(CMAESDesignGenerator):
             s = 0.1
             # Total number of generations of random population sampling
             n = self.late_start_it
-            scale = 0.95 * (generation / (n - s)) + 0.05
+            s0 = self._geometry_scale_start
+            scale = (1.0 - s0) * (generation / (n - s)) + s0
             parameters = self._sample_parameter_v2(rng, scale)
         else:
             assert self._pending_solutions is not None, (
@@ -1400,8 +1475,10 @@ class CatCMAESDesignGenerator(CMAESDesignGenerator):
         self.cat_names: list[str] = names
 
     def _growth_scale(self, generation: int) -> float:
-        """The random phase's widening, 0.05 at generation 0 and about 1 at its last, the geometry's own schedule."""
-        return 0.95 * (generation / (self.late_start_it - 0.1)) + 0.05
+        """The random phase's widening, geometry_scale_start at generation 0 and about 1 at its last, the geometry's
+        own schedule."""
+        s0 = self._geometry_scale_start
+        return (1.0 - s0) * (generation / (self.late_start_it - 0.1)) + s0
 
     def _neighbours(self, group: str) -> list[str]:
         """The shelf ordered by actuator_distance from the base robot's pick for *group*, nearest first.
@@ -1418,22 +1495,80 @@ class CatCMAESDesignGenerator(CMAESDesignGenerator):
                                                         self.cat_names.index(name)))
 
     def _pick_scale(self, generation: int) -> float:
-        """The share of each group's shelf the random phase draws from, 0.05 at generation 0 and 1 at its last.
+        """The share of each group's shelf the random phase draws from, pick_scale_start at generation 0 and 1 at its last.
 
         The geometry's schedule, _growth_scale, with its end pinned to the random phase's last generation,
         late_start_it - 1, which _growth_scale reaches only at about 0.94 for 15 generations, so that every
         actuator is met before CMA-ES begins.
         """
         last = self.late_start_it - 1
-        return 1.0 if last <= 0 else min(1.0, 0.05 + 0.95 * generation / last)
+        s0 = self._pick_scale_start
+        return 1.0 if last <= 0 else min(1.0, s0 + (1.0 - s0) * generation / last)
+
+    def _window_ranks(self, group: str) -> tuple[list[list[str]], list[list[str]]]:
+        """The admissible ranks of *group* above and below its reference, for pick_schedule "window_from_reference".
+
+        Each rank is the list of shelf names whose simulator and housing values are identical, such as the
+        quadruped's A1-ABAD and A1-HIP. Only entries every filter admits whatever the geometry, FilterBase.
+        admits_actuator, are ranked. The upper ranks, the reference's first, ascend in the log of the effort limit
+        over the reference's, and the lower ranks descend from just below it, ties going to the reference and then
+        to the nearer by actuator_distance. See /ws/plans/copt_improvement.md section 7.4.
+        """
+        if group in self._window_cache:
+            return self._window_cache[group]
+        catalog = {a.name: a for a in self.family.catalog()}
+        reference = catalog[self._reference_names[group]]
+        ref_effort = self._reference_params[group]["effort_limit"]
+        filters = getattr(self, "filters", None) or []
+        ranks: dict[tuple, list[str]] = {}
+        for name in self.cat_names:
+            actuator = catalog[name]
+            params = {**actuator.sim_params(), **_housing_params(actuator)}
+            if not all(f.admits_actuator(group, params) for f in filters):
+                continue
+            ranks.setdefault(tuple(sorted((k, round(float(v), 9)) for k, v in params.items())), []).append(name)
+        keyed = []
+        for names in ranks.values():
+            effort = {**catalog[names[0]].sim_params()}["effort_limit"]
+            r = math.log(effort / ref_effort)
+            is_ref = reference.name in names
+            keyed.append((r, not is_ref, min(actuator_distance(catalog[n], reference) for n in names),
+                          min(self.cat_names.index(n) for n in names), names))
+        upper = [k[-1] for k in sorted((k for k in keyed if k[0] >= -1e-9), key=lambda k: k[:4])]
+        lower = [k[-1] for k in sorted((k for k in keyed if k[0] < -1e-9), key=lambda k: (-k[0],) + k[1:4])]
+        if not upper or reference.name not in upper[0]:
+            raise ValueError(f"the reference {reference.name!r} of group {group!r} is not admitted by the filters, "
+                             "so the actuator window has no anchor")
+        self._window_cache[group] = (upper, lower)
+        return upper, lower
+
+    def _window_support(self, group: str, generation: int) -> list[list[str]]:
+        """The ranks of *group*'s window at *generation*, pick_start_count ranks from the reference upward at
+        generation 0, both sides growing linearly to every admissible rank at the random phase's last generation."""
+        upper, lower = self._window_ranks(group)
+        last = self.late_start_it - 1
+        fraction = 1.0 if last <= 0 else min(1.0, max(0.0, generation / last))
+        start = min(len(upper), self._pick_start_count)
+        n_up = start + math.ceil((len(upper) - start) * fraction - 1e-9)
+        n_down = math.ceil(len(lower) * fraction - 1e-9)
+        return upper[:n_up] + lower[:n_down]
 
     def _random_phase_picks(self, rng: np.random.Generator, generation: int) -> dict[str, str]:
         """Each group's pick, uniform over the nearest ceil(scale K) of its K shelf entries to the base robot's.
 
-        Generation 0 gives every design the base robot's actuators, at most 20 entries to a shelf, and the
+        Generation 0 gives every design the base robot's actuators at the default pick_scale_start of 0.05, at most
+        20 entries to a shelf, and the
         last generation of the random phase the whole shelf, so the actuator choice widens with the
         geometry box. Before 2026-11-12 every group drew uniformly from the whole shelf from generation 0.
         """
+        if self._pick_schedule == "window_from_reference":
+            # Uniform over the window's ranks and then over the names of the rank, so twins are drawn as one.
+            picks = {}
+            for group in self.cat_groups:
+                support = self._window_support(group, generation)
+                rank = support[int(rng.integers(len(support)))]
+                picks[group] = rank[int(rng.integers(len(rank)))] if len(rank) > 1 else rank[0]
+            return picks
         scale = self._pick_scale(generation)
         picks = {}
         for group in self.cat_groups:
@@ -1458,8 +1593,9 @@ class CatCMAESDesignGenerator(CMAESDesignGenerator):
         for row, group in enumerate(self.cat_groups):
             pick = getattr(self.baseline, self.family.spec_fields[group])
             if pick in self.cat_names:
-                cat_param[row, :] = 0.5 / (n_cat - 1)
-                cat_param[row, self.cat_names.index(pick)] = 0.5
+                p = self._pick_prior_baseline
+                cat_param[row, :] = (1.0 - p) / (n_cat - 1)
+                cat_param[row, self.cat_names.index(pick)] = p
         return CatCMAwM(
             x_space=x_space,
             c_space=c_space,

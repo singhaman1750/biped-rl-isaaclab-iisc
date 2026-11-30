@@ -43,6 +43,13 @@ class FilterBase(ABC):
         """Per design measures the design logs record, keyed by column name. None by default."""
         return {}
 
+    def admits_actuator(self, group: str, params: dict[str, float]) -> bool:
+        """Whether this filter could ever admit a design whose *group* carries the actuator of *params*, the
+        simulator parameters DesignGeneratorBase._actuator_params gives a pick, whatever the geometry. True by
+        default. Lets a generator rank only admissible actuators without learning any threshold, see
+        /ws/plans/copt_improvement.md section 7.4."""
+        return True
+
 
 # ---------------------------------------------------------------------------
 # MJCF model
@@ -482,6 +489,13 @@ class ActuatorAdequacyFilter(FilterBase):
                 failed |= speed < self.min_velocity[name]
         out["failed"] = failed
         return out
+
+    def admits_actuator(self, group: str, params: dict[str, float]) -> bool:
+        """The speed test alone, the only one that refuses a pick whatever the geometry, the group's class
+        being the joint class the test is keyed by."""
+        if group not in self.min_velocity or "velocity_limit" not in params:
+            return True
+        return float(params["velocity_limit"]) >= self.min_velocity[group]
 
     def filter(self, xml_files: list[str], records: list[dict] | None = None) -> list[int]:
         if not xml_files:

@@ -52,7 +52,42 @@ class CMAESCfg:
     that joint group where named, and one naming a field the robot's specification lacks raises."""
 
     sigma0: float = 0.25
-    """Initial step size of CMA-ES in the unit box."""
+    """Initial step size of CMA-ES in the unit box, the continuous block's initial scale once CMA-ES begins."""
+
+    geometry_scale_start: float = 0.05
+    """The continuous block's initial scale in the random phase, the share of each param_ranges half-width
+    about the initial design that generation 0 draws from, widening linearly to the whole box at the
+    random phase's last generation. 0.05 is every run before 2026-11-25. See /ws/plans/copt_improvement.md."""
+
+    pick_scale_start: float = 0.05
+    """The categorical block's initial scale in the random phase, the share of each joint group's actuator
+    shelf, nearest to the baseline's pick, that generation 0 draws from, widening linearly to the whole
+    shelf at the random phase's last generation. 0.05 gives generation 0 the baseline's actuators alone,
+    as every run before 2026-11-25, and 1.0 the whole shelf from generation 0. Categorical searches only."""
+
+    pick_prior_baseline: float = 0.5
+    """The categorical block's initial scale once CMA-ES begins, the probability CatCMAwM's initial
+    distribution gives each group's baseline pick, the rest shared evenly by the other entries. 0.5 is
+    every run before 2026-11-25, and 1 / (shelf size) a uniform start. Categorical searches only."""
+
+    reference_actuators: dict = {}
+    """The reference actuator of every joint group, by catalogue name, against which the actuator observation
+    actuatorRatioObs expresses each pick as the natural log of its value over the reference's, for the effort
+    limit, velocity limit and housing mass, radius and length. Every pick, the reference's included, carries the
+    reference's values as "reference_<key>" in its actuator parameters and design record. Empty, the default,
+    attaches no reference, so actuatorRatioObs reads 0."""
+
+    pick_schedule: str = "nearest"
+    """How the random phase widens each joint group's actuator choice. "nearest", the default, draws from the
+    share pick_scale_start of the shelf nearest the baseline's pick by actuator_distance, widening to
+    the whole shelf. "window_from_reference" ranks the distinct actuators the filters admit by the log
+    of their effort limit over the reference_actuators entry's, starts from the reference and the pick_start_count - 1
+    ranks just above it, and widens the window both ways, upward to the strongest and downward to the weakest, to
+    every admissible rank at the random phase's last generation, ignoring pick_scale_start. It requires
+    reference_actuators. Categorical searches only. """
+
+    pick_start_count: int = 3
+    """The ranks of the starting window of pick_schedule "window_from_reference", the reference included."""
 
     seed: int = 42
     """Seed of the CMA-ES strategy."""
@@ -160,6 +195,16 @@ class BipedALLCMAESCfg(BipedLLCMAESCfg):
         },
     }
     design_search: str = "actuator_leg_geometry"
+    # Generation 0 draws from the TRON1 reference and the admissible actuators just above it, 3 at the abduction,
+    # hip and ankle and 2 at the knee, widening both ways. /ws/plans/copt_improvement.md section 7.4.
+    pick_schedule: str = "window_from_reference"
+    # The baseline TRON1 actuators are the reference of the log scaled actuator observation.
+    reference_actuators: dict = {
+        "abad": "TRON1-ABAD",
+        "hip": "TRON1-HIP",
+        "knee": "TRON1-KNEE",
+        "ankle": "TRON1-ANKLE",
+    }
 
     num_individuals: int = 64
 
@@ -210,6 +255,11 @@ class QuadrupedALLCMAESCfg(QuadrupedLLCMAESCfg):
     design_search: str = "actuator_leg_geometry"
     # 64 designs of 64 environments over QuadrupedPFCoptEnvCfg's 4096, as BipedALLCMAESCfg.
     num_individuals: int = 64
+    # Generation 0 draws from the A1 reference and the admissible actuators just above it, 3 per joint, the twins
+    # A1-ABAD and A1-HIP counting as one, widening both ways
+    pick_schedule: str = "window_from_reference"
+    # The baseline A1 actuators are the reference of the log scaled actuator observation.
+    reference_actuators: dict = {"abad": "A1-ABAD", "hip": "A1-HIP", "knee": "A1-KNEE"}
 
 
 # The configuration of every design search of each family, as scripts/rsl_rl/train.py selects it by --design_search.

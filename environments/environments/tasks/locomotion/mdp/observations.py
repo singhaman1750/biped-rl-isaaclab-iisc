@@ -103,6 +103,7 @@ def robot_actuator_property(
     attr: str,
     default: dict[str, float] | None = None,
     asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
+    log_reference: bool = False,
 ) -> torch.Tensor:
     """Per joint absolute value of an actuator property, in the unit the actuator model or the catalogue states it.
 
@@ -123,6 +124,16 @@ def robot_actuator_property(
             out[:, actuator.joint_indices] = float(default[group])
         else:
             raise KeyError(f"actuator group {group!r} carries no {attr} and the term gives no default for it")
+    if log_reference:
+        # The natural log of the value over the reference actuator's, "reference_<attr>" as apply_actuator_params
+        # writes it from CMAESCfg.reference_actuators. A group with no reference reads as its own, 0. False, the
+        # default, returns the absolute value as before.
+        ref = out.clone()
+        for actuator in asset.actuators.values():
+            value = getattr(actuator, f"reference_{attr}", None)
+            if isinstance(value, torch.Tensor):
+                ref[:, actuator.joint_indices] = value.to(env.device)
+        out = torch.log(out.clamp_min(1e-9) / ref.clamp_min(1e-9))
     return out[:, asset_cfg.joint_ids]
 
 

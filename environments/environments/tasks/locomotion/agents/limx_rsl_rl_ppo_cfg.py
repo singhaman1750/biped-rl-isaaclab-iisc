@@ -190,21 +190,26 @@ class SFCoptMorALRunnerCfg(SFCoptBaseRunnerCfg):
 
 @configclass
 class SFCoptALLRunnerCfg(SFCoptRunnerCfg):
-    """SFCoptRunnerCfg for the actuator and link length search."""
+    """SFCoptRunnerCfg for the actuator and link length search, the actor and the critic reading actuatorRatioObs,
+    the actuator as the log of its values over CMAESCfg.reference_actuators, /ws/plans/copt_improvement.md 7.3."""
 
     obs_groups: dict[str, list[str]] = {
-        "policy": ["policy", "morphologyObs", "actuatorObs"],
-        "critic": ["critic", "actuatorObs"],
+        "policy": ["policy", "morphologyObs", "actuatorRatioObs"],
+        "critic": ["critic", "actuatorRatioObs"],
     }
 
 
 @configclass
 class SFCoptMorALALLRunnerCfg(SFCoptMorALRunnerCfg):
-    """SFCoptMorALRunnerCfg for the actuator and link length search."""
+    """SFCoptMorALRunnerCfg for the actuator and link length search, the actor and the critic reading
+    actuatorRatioObs, the actuator as the log of its values over CMAESCfg.reference_actuators, and the estimator
+    regressing the morphology alone. /ws/plans/copt_improvement.md 7.3."""
 
     obs_groups: dict[str, list[str]] = {
-        "policy": ["policy", "actuatorObs"],
-        "critic": ["critic", "actuatorObs"],
+        "policy": ["policy", "actuatorRatioObs"],
+        "critic": ["critic", "actuatorRatioObs"],
+        "encoderIn": ["policy"],
+        "gtEncoderOut": ["morphologyObs"],
         "encoderIn": ["policy"],
         "gtEncoderOut": ["morphologyObs"],
     }
