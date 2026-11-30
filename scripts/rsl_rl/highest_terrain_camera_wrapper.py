@@ -8,7 +8,10 @@ PausableRecordVideo, the recorder train.py places around it, can be suspended
 so that the steps a runner takes for its own purposes are neither filmed nor counted.
 """
 
+import math
+
 import gymnasium as gym
+import numpy as np
 
 
 class HighestTerrainCameraWrapper(gym.Wrapper):
@@ -56,6 +59,58 @@ class HighestTerrainCameraWrapper(gym.Wrapper):
         if self.prev_index != highest_idx:
             self.prev_index = highest_idx
             print(f"tracking index {self.prev_index}")
+
+
+class HeadingCameraWrapper(gym.Wrapper):
+    """After every step and reset, places the viewport camera at a fixed offset in the heading frame of
+    one environment's robot, so that an offset ahead of the robot films it from the front whichever
+    way it walks.
+
+    The heading is the root yaw smoothed by an exponential moving average, so the camera follows a turn
+    without swaying with the yaw oscillation of every step. Place it between the base env and
+    RecordVideo, as HighestTerrainCameraWrapper is placed, and in its stead.
+    """
+
+    def __init__(self, env, eye, lookat, env_index: int = 0, smoothing_s: float = 1.0):
+        super().__init__(env)
+        self.eye = np.asarray(eye, dtype=float)
+        self.lookat = np.asarray(lookat, dtype=float)
+        self.env_index = env_index
+        self.smoothing_s = smoothing_s
+        self._yaw = None
+
+    def step(self, action):
+        result = self.env.step(action)
+        self._place()
+        return result
+
+    def reset(self, **kwargs):
+        result = self.env.reset(**kwargs)
+        self._yaw = None
+        self._place()
+        return result
+
+    def _place(self):
+        base_env = self.unwrapped
+        vcc = getattr(base_env, "viewport_camera_controller", None)
+        if vcc is None:
+            return
+        quat = base_env.scene["robot"].data.root_quat_w[self.env_index].tolist()  # w, x, y, z
+        w, x, y, z = quat
+        yaw = math.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))
+        if self._yaw is None:
+            self._yaw = yaw
+        else:
+            alpha = min(1.0, float(base_env.step_dt) / self.smoothing_s)
+            # the shortest angular difference, so the average does not unwind across +/- pi
+            self._yaw += alpha * math.atan2(math.sin(yaw - self._yaw), math.cos(yaw - self._yaw))
+        c, s = math.cos(self._yaw), math.sin(self._yaw)
+        rot = np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])
+        vcc.cfg.env_index = self.env_index
+        vcc.cfg.origin_type = "asset_root"
+        vcc.cfg.asset_name = "robot"
+        vcc.update_view_to_asset_root("robot")
+        vcc.update_view_location(eye=rot @ self.eye, lookat=rot @ self.lookat)
 
 
 class PausableRecordVideo(gym.wrappers.RecordVideo):

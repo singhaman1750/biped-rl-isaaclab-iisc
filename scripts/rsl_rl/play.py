@@ -77,6 +77,42 @@ parser.add_argument(
     help="Replay the run's base design, designs/base_design.csv, spawned in every environment through the "
     "same pathway as --copt_best_design, and dump under baseline_design/model_<n>/.",
 )
+parser.add_argument(
+    "--fixed_command",
+    type=float,
+    nargs=3,
+    default=None,
+    metavar=("VX", "VY", "WZ"),
+    help="Hold this velocity command for the whole replay, as record_command.py does, with heading "
+    "control, standing environments, resampling, curricula, interval events and the command "
+    "markers disabled. Off, the default, keeps the task's sampled commands.",
+)
+parser.add_argument(
+    "--camera_eye",
+    type=float,
+    nargs=3,
+    default=None,
+    metavar=("X", "Y", "Z"),
+    help="Camera position relative to environment 0's robot root, in the frame of its smoothed heading, "
+    "x forward and z up, so (1.6, 0, 0.3) films the robot from the front. Replaces the terrain tracking "
+    "camera. Off, the default, keeps the task's viewer and the terrain tracking camera.",
+)
+parser.add_argument(
+    "--camera_lookat",
+    type=float,
+    nargs=3,
+    default=(0.0, 0.0, -0.2),
+    metavar=("X", "Y", "Z"),
+    help="With --camera_eye, the point looked at, in the same heading frame.",
+)
+parser.add_argument(
+    "--video_resolution",
+    type=int,
+    nargs=2,
+    default=None,
+    metavar=("W", "H"),
+    help="Video resolution, e.g. 720 1280 for a vertical video. Off, the default, keeps the task's.",
+)
 
 # append RSL-RL cli arguments
 cli_args.add_rsl_rl_args(parser)
@@ -105,7 +141,7 @@ import torch
 
 import isaaclab.utils.math as math_utils
 import pandas as pd
-from highest_terrain_camera_wrapper import HighestTerrainCameraWrapper
+from highest_terrain_camera_wrapper import HeadingCameraWrapper, HighestTerrainCameraWrapper
 from isaaclab.envs import (
     DirectMARLEnv,
     ManagerBasedRLEnv,
@@ -1235,6 +1271,27 @@ def main():
                     print(f"[WARNING] Action '{term}' {field} differs, tree {tree} "
                           f"against run {run}, NOT changed")
 
+    # The fixed command of record_command.py, every mechanism that would rewrite or perturb it off.
+    if args_cli.fixed_command is not None:
+        vx, vy, wz = args_cli.fixed_command
+        cmd = env_cfg.commands.base_velocity
+        cmd.heading_command = False
+        cmd.rel_standing_envs = 0.0
+        cmd.rel_heading_envs = 0.0
+        cmd.resampling_time_range = (1.0e6, 1.0e6)
+        cmd.ranges.lin_vel_x = (vx, vx)
+        cmd.ranges.lin_vel_y = (vy, vy)
+        cmd.ranges.ang_vel_z = (wz, wz)
+        cmd.debug_vis = False
+        for name in list(vars(env_cfg.curriculum)):
+            setattr(env_cfg.curriculum, name, None)
+        for name, term in list(vars(env_cfg.events).items()):
+            if getattr(term, "mode", None) == "interval":
+                setattr(env_cfg.events, name, None)
+        print(f"[INFO] Command held at vx {vx:+.2f} vy {vy:+.2f} wz {wz:+.2f}")
+    if args_cli.video_resolution is not None:
+        env_cfg.viewer.resolution = tuple(args_cli.video_resolution)
+
     design_search, design_parameters, design_record, design_picks = None, None, None, None
     dump_dir = log_dir
     copt = args_cli.policy_type in ("COPT", "COPT-MORAL")
@@ -1283,7 +1340,10 @@ def main():
         env = multi_agent_to_single_agent(env)
 
     if args_cli.video:
-        env = HighestTerrainCameraWrapper(env)
+        if args_cli.camera_eye is not None:
+            env = HeadingCameraWrapper(env, args_cli.camera_eye, args_cli.camera_lookat)
+        else:
+            env = HighestTerrainCameraWrapper(env)
         video_kwargs = {
             "video_folder": os.path.join(
                 dump_dir, "videos", "play", f"{agent_cfg.seed}"
