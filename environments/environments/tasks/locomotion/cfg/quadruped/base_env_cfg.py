@@ -476,6 +476,59 @@ class CoptObservationsCfg:
             self.concatenate_terms = True
 
     @configclass
+    class ActuatorCfg(ObsGroup):
+        """P_2, the actuator of every joint in absolute SI units, its torque and speed ceilings and the mass, radius
+        and length of its housing. Read through obs_groups by the actuator search's agent configurations."""
+
+        actuator_effort_limit = ObsTerm(func=mdp.robot_actuator_property, params={"attr": "effort_limit"})
+        actuator_velocity_limit = ObsTerm(func=mdp.robot_actuator_property, params={"attr": "velocity_limit"})
+        actuator_mass = ObsTerm(
+            func=mdp.robot_actuator_property,
+            params={"attr": "housing_mass", "default": {"abad": 1.028375, "hip": 1.028375, "knee": 1.434746}},
+        )
+        actuator_radius = ObsTerm(
+            func=mdp.robot_actuator_property,
+            params={"attr": "housing_radius", "default": {"abad": 0.046, "hip": 0.046, "knee": 0.046}},
+        )
+        actuator_length = ObsTerm(
+            func=mdp.robot_actuator_property,
+            params={"attr": "housing_length", "default": {"abad": 0.04, "hip": 0.04, "knee": 0.04}},
+        )
+
+        def __post_init__(self):
+            self.enable_corruption = False
+            self.concatenate_terms = True
+
+    @configclass
+    class ActuatorRatioCfg(ActuatorCfg):
+        """ActuatorCfg with every term the natural log of its value over the reference actuator's,
+        CMAESCfg.reference_actuators, 0 at the reference. Read through obs_groups by the actuator search's agent
+        configurations. See /ws/plans/copt_improvement.md section 7.3."""
+
+        def __post_init__(self):
+            super().__post_init__()
+            for term in (self.actuator_effort_limit, self.actuator_velocity_limit, self.actuator_mass,
+                         self.actuator_radius, self.actuator_length):
+                term.params = {**term.params, "log_reference": True}
+
+    @configclass
+    class ActuatorGainCfg(ObsGroup):
+        """The servo gains of every joint as the natural log of the live gain over the baseline specification's,
+        the log of the searched gain scale, 0 where the run searches none. Read through obs_groups by the actuator,
+        gain and link length search's agent configurations. robot_joint_stiffness and robot_joint_damping read
+        default_joint_stiffness, which Isaac Lab copies once at initialisation for an explicit actuator and which
+        therefore follows no searched or randomised gain."""
+
+        actuator_stiffness = ObsTerm(
+            func=mdp.robot_actuator_property, params={"attr": "stiffness", "log_reference": True}
+        )
+        actuator_damping = ObsTerm(func=mdp.robot_actuator_property, params={"attr": "damping", "log_reference": True})
+
+        def __post_init__(self):
+            self.enable_corruption = False
+            self.concatenate_terms = True
+
+    @configclass
     class PrivilegedDynamicsCfg(ObsGroup):
         """The dynamic state whose only reader is now being the estimator target named by obs_groups["gtEncoderOut"]."""
 
@@ -672,6 +725,9 @@ class CoptObservationsCfg:
     critic: CriticCfg = CriticCfg()
     commands: CommandsObsCfg = CommandsObsCfg()
     morphologyObs: MorphologyCfg = MorphologyCfg()
+    actuatorObs: ActuatorCfg = ActuatorCfg()
+    actuatorRatioObs: ActuatorRatioCfg = ActuatorRatioCfg()
+    actuatorGainObs: ActuatorGainCfg = ActuatorGainCfg()
     privilegedDynamicsObs: PrivilegedDynamicsCfg = PrivilegedDynamicsCfg()
     # historyObs: HistoryObsCfg = HistoryObsCfg()
 
@@ -1148,7 +1204,8 @@ class RewardsCfg:
 
     # The abduction joints are the degrees of freedom a policy widens first, to buy a
     # larger support polygon, and this robot's 0.264 m stance is narrow against its
-    # 0.426 m leg. Follows the hip_pos term of Extreme Parkour.
+    # 0.426 m leg. Follows the hip_pos term of Extreme Parkour. CoptRewardsCfg replaces
+    # it by a squared form, context/quadruped_copt_gait_improvement.md section 7.4.
     pen_abad_deviation = RewTerm(
         func=mdp.joint_deviation_l1,
         weight=-0.5,
@@ -1247,7 +1304,7 @@ class CoptRewardsCfg(RewardsCfg):
     )
     feet_air_time = RewTerm(
         func=mdp.feet_air_time_v3,
-        weight=12.0,
+        weight=18.0,
         params={
             "sensor_cfg": SceneEntityCfg("contact_forces", body_names="foot_.*_Link"),
             "command_name": "base_velocity",
@@ -1267,6 +1324,37 @@ class CoptRewardsCfg(RewardsCfg):
             "target_height_frac": 0.10 / 0.35,
             "std": 0.05,
             "tanh_mult": 2.0,
+        },
+    )
+    # Squared abduction deviation, the hip_pos form of Extreme Parkour, equal to the L1
+    # term at -1.5 at the mean torque free abduction of 0.287 rad (-1.5 / 0.287 = 5.2) and
+    # six times cheaper on a corrective placement of 0.05 rad. RewardsCfg keeps the L1 term
+    # at -0.5 for the plain and HIM tasks. context/quadruped_copt_gait_improvement.md 7.4.
+    pen_abad_deviation = RewTerm(
+        func=mdp.joint_deviation_l2,
+        weight=-5.0,
+        params={"asset_cfg": SceneEntityCfg("robot", joint_names=[".._hip_joint"])},
+    )
+    # The action rate and smoothness prices of this repository's August configuration,
+    # pricing the high cadence of run 2026-11-25_07-05-47. RewardsCfg keeps -0.01 and
+    # -0.01 for the plain and HIM tasks. context/quadruped_copt_gait_improvement.md 7.3.
+    pen_action_rate = RewTerm(func=mdp.action_rate_l2, weight=-0.05)
+    pen_action_smoothness = RewTerm(func=mdp.ActionSmoothnessPenalty, weight=-0.075)
+    # plans/quadruped_copt_improvement3.md section 4.4, arm P1b. RewardsCfg copied legged_gym's penalties while raising
+    # the tracking weight to 10, so the roll and pitch rate moves a step of four toward its canonical ratio and the
+    # landing velocity doubles, with feet_air_time raised to 18 above. The vertical velocity stays at RewardsCfg's -2.0,
+    # its doubled price suppressing the flight phase in arm P1a. RewardsCfg keeps -0.05 and -0.3 for the other tasks.
+    pen_ang_vel_xy = RewTerm(func=mdp.ang_vel_xy_l2, weight=-0.2)
+    pen_foot_landing_vel = RewTerm(
+        func=mdp.foot_landing_vel_v3,
+        weight=-0.6,
+        params={
+            "asset_cfg": SceneEntityCfg("robot", body_names="foot_.*_Link"),
+            "sensor_cfg": SceneEntityCfg("contact_forces", body_names="foot_.*_Link"),
+            "height_sensor_cfg": SceneEntityCfg("height_scanner"),
+            "foot_radius": 0.022,
+            "about_landing_threshold": 0.04,
+            "force_threshold": 1.0,
         },
     )
 
@@ -1289,7 +1377,7 @@ class TerminationsCfg:
     #     func=mdp.illegal_contact,
     #     params={
     #         "sensor_cfg": SceneEntityCfg("contact_forces", body_names=[
-    #             "thigh_.*", "shank_.*",
+    #             "abad_.*_act", "hip_.*_act", "knee_.*_act",
     #         ]),
     #         "threshold": 1.0,
     #     },
@@ -1581,8 +1669,9 @@ class QuadrupedPFCoptEnvCfg(ManagerBasedRLEnvCfg):
     """Configuration for the test environment"""
 
     # Scene settings
-    # 6144 = 24 * 256, divided by every population train.py builds.
-    scene: QuadrupedPFSceneCfg = QuadrupedPFSceneCfg(num_envs=6400, env_spacing=env_spacing)
+    # 4096 = 64 * 64, 64 environments for each of the 64 designs every quadruped design search evaluates, as the
+    # biped's SFCoptEnvCfg.
+    scene: QuadrupedPFSceneCfg = QuadrupedPFSceneCfg(num_envs=4096, env_spacing=env_spacing)
     # Basic settings
     observations: CoptObservationsCfg = CoptObservationsCfg()
     actions: ActionsCfg = ActionsCfg()

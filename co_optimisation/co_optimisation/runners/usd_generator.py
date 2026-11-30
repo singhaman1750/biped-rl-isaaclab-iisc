@@ -24,15 +24,16 @@ existed is unchanged.
   angle that :func:`solve_nominal_pose` finds for the design's lengths and
   knee.  Checked by :func:`check_nominal_pose` before the specification is
   emitted, the biped's ankle offset being computed so that the sole stays flat.
-- Per-group stiffness and damping scales, applied post-spawn via
-  ``apply_actuator_params``.  Ranges are the symmetric equivalents of the
+- Per-group stiffness and damping scales, multiplying the baseline's gain
+  field of the specification (``DesignSpec.hip_stiffness`` and so on, never the
+  picked actuator's) and written to the simulator via ``apply_actuator_params``.  Ranges are the symmetric equivalents of the
   runtime domain-randomisation absolute ranges, an asymmetric absolute range
   being resolved by taking the smaller half: ``"abad_stiffness_scale"``
   (0.909, 1.091), ``"abad_damping_scale"`` (0.889, 1.111),
   ``"hip_stiffness_scale"`` (0.875, 1.125), ``"hip_damping_scale"``
   (0.846, 1.154), ``"knee_stiffness_scale"`` (0.833, 1.167),
   ``"knee_damping_scale"`` (0.750, 1.250), ``"ankle_stiffness_scale"`` and
-  ``"ankle_damping_scale"`` (0.800, 1.200), biped only.
+  ``"ankle_damping_scale"`` (0.800, 1.200) (biped only).
 
 Six actuator scales are retired, ``joint_effort_scale``,
 ``velocity_limit_scale``, ``saturation_effort_scale``, ``armature_scale``,
@@ -506,18 +507,72 @@ def _document_mass(xml_text: str) -> float:
     return float(sum(float(e.get("mass", 0.0)) for e in ET.fromstring(xml_text).iter("inertial")))
 
 
-# Names rather than a second range structure, so a caller's override of a range reaches CMA-ES.
-CMAES_PARAM_KEYS: tuple[str, ...] = (
-    "thigh_length_scale", "shank_length_scale", "thigh_bend_offset", "knee_bend_offset",
+# The PhysX joint velocity cap of every pick as a multiple of its velocity_limit, which _actuator_params
+# adds to each group's parameters. The solver's cap is otherwise the configuration's for every design, so
+# a pick faster than the baseline would be truncated below its own torque speed curve. At 1.2 times the cap
+# sits just past the curve's clamp, velocity_limit * (1 + effort_limit / saturation_effort), so the curve
+# governs normal running and the solver only an overspeed.
+VELOCITY_LIMIT_SIM_FACTOR = 1.2
+
+# Catalogue specifications of a pick that reach the observations rather than the simulation, each a (catalogue
+# attribute, factor) pair, the radius being half the diameter. Written per environment by
+# co_optimisation/utils/respawn.py apply_actuator_params and read by mdp.robot_actuator_property. See
+# /ws/plans/quadruped_copt_improvement2.md section 6.4.
+HOUSING_PARAM_KEYS: dict[str, tuple[str, float]] = {
+    "housing_mass": ("mass", 1.0),
+    "housing_radius": ("diameter", 0.5),
+    "housing_length": ("length", 1.0),
+}
+
+# The observed quantities of a pick that a reference actuator scales, CMAESCfg.reference_actuators. Each pick
+# carries the reference's value of each as REFERENCE_PREFIX + key beside its own, written per environment by
+# co_optimisation/utils/respawn.py apply_actuator_params and read by mdp.robot_actuator_property with
+# log_reference.
+REFERENCE_PARAM_KEYS: tuple[str, ...] = (
+    "effort_limit", "velocity_limit", "housing_mass", "housing_radius", "housing_length",
+)
+REFERENCE_PREFIX = "reference_"
+
+
+def _housing_params(actuator) -> dict[str, float]:
+    """The HOUSING_PARAM_KEYS values of a catalogue entry, those it states."""
+    out = {}
+    for key, (attr, factor) in HOUSING_PARAM_KEYS.items():
+        value = getattr(actuator, attr, None)
+        if value is not None:
+            out[key] = factor * float(value)
+    return out
+
+
+# The per-group servo gain scales, which _actuator_params consumes rather than the specification.
+GAIN_PARAM_KEYS: tuple[str, ...] = (
+    "abad_stiffness_scale", "abad_damping_scale", "hip_stiffness_scale", "hip_damping_scale",
+    "knee_stiffness_scale", "knee_damping_scale", "ankle_stiffness_scale", "ankle_damping_scale",
 )
 
-# The DesignSpec field each spec-bound parameter writes. A parameter absent here
-# (the stiffness and damping scales) is consumed by _actuator_params instead.
+# Names rather than a second range structure, so a caller's override of a range reaches CMA-ES.
+# Every key a CMA-ES search may carry, the lengths and the pose, then the gain scales. The order is the
+# search vector's. CMAESDesignGenerator searches the keys param_ranges names, see its __init__.
+CMAES_PARAM_KEYS: tuple[str, ...] = (
+    "thigh_length_scale", "shank_length_scale", "thigh_bend_offset", "knee_bend_offset",
+    *GAIN_PARAM_KEYS,
+)
+
+# The DesignSpec field each searched parameter writes, a length, a pose offset or the gain of a joint
+# group. _spec_from_parameters applies each, and _actuator_params hands the gains to the simulator.
 SPEC_PARAM_FIELDS: dict[str, str] = {
     "thigh_length_scale": "thigh_length",
     "shank_length_scale": "shank_length",
     "thigh_bend_offset": "thigh_bend_offset",
     "knee_bend_offset": "knee_bend_offset",
+    "abad_stiffness_scale": "abad_stiffness",
+    "abad_damping_scale": "abad_damping",
+    "hip_stiffness_scale": "hip_stiffness",
+    "hip_damping_scale": "hip_damping",
+    "knee_stiffness_scale": "knee_stiffness",
+    "knee_damping_scale": "knee_damping",
+    "ankle_stiffness_scale": "ankle_stiffness",
+    "ankle_damping_scale": "ankle_damping",
 }
 
 DEPRECATED_PARAM_KEYS = (
@@ -785,8 +840,11 @@ class DesignGeneratorBase(ABC):
                 pending = self._designs_not_compliant
                 xml_files = [population.get_xml_files()[k] for k in pending]
                 refused: set[int] = set()
+                # A filter declaring uses_records, such as ActuatorAdequacyFilter, also reads the design records of
+                # the pending designs, every other filter being called with the documents alone as before.
+                records = [population.get_parameters()[k] for k in pending]
                 for f in self.filters:
-                    hits = f.filter(xml_files)
+                    hits = f.filter(xml_files, records) if getattr(f, "uses_records", False) else f.filter(xml_files)
                     record["refused"][f.name] = record["refused"].get(f.name, 0) + len(hits)
                     refused.update(hits)
                 self._designs_not_compliant = [pending[i] for i in sorted(refused)]
@@ -862,9 +920,11 @@ class DesignGeneratorBase(ABC):
         """
         fields = self.baseline.to_dict()
         for name, field in SPEC_PARAM_FIELDS.items():
-            if name in parameters:
+            if name in parameters and field in fields:
                 kind, value = self.param_ranges[name][0], parameters[name]
-                fields[field] = round(fields[field] * value, 2) if kind == "scale" else fields[field] + value
+                scaled = fields[field] * value if kind == "scale" else fields[field] + value
+                # A length is quantised to two decimals, a gain is not.
+                fields[field] = round(scaled, 2) if kind == "scale" and name not in GAIN_PARAM_KEYS else scaled
         for group, name in (picks or {}).items():
             fields[self.family.spec_fields[group]] = name
         design_spec = self.family.module.generate.DesignSpec
@@ -876,16 +936,29 @@ class DesignGeneratorBase(ABC):
         return design_spec.from_dict({**fields, **offsets, "body_height": self.family.nominal(spec)["height"]})
 
     def _actuator_params(self, spec, parameters: dict[str, float] | None = None) -> dict[str, dict]:
-        """Simulator-side actuator parameters for every group of one design."""
-        parameters = parameters or {}
+        """Simulator-side actuator parameters for every group of one design.
+
+        The torque envelope, armature and friction are the picked actuator's. A gain is the specification's
+        field of the group, the scale already applied by _spec_from_parameters, where *parameters* names
+        it, and is left out otherwise, so that the environment's own gains, randomised at startup, stay.
+        """
         out: dict[str, dict] = {}
         for group, actuator in zip(self.family.groups, spec.actuators()):
             params = actuator.sim_params()
-            for key in ("stiffness", "damping"):
-                scale_key = f"{group}_{key}_scale"
-                if key in params and scale_key in parameters:
-                    params[key] *= parameters[scale_key]
-            out[group] = {k: round(float(v), 6) for k, v in params.items()}
+            params["velocity_limit_sim"] = VELOCITY_LIMIT_SIM_FACTOR * params["velocity_limit"]
+            params.update(_housing_params(actuator))
+            # The reference actuator's values, CMAESCfg.reference_actuators, None for a generator without one.
+            reference = (getattr(self, "_reference_params", None) or {}).get(group)
+            if reference is not None:
+                params.update({REFERENCE_PREFIX + key: value for key, value in reference.items()})
+            for name in GAIN_PARAM_KEYS:
+                field = SPEC_PARAM_FIELDS[name]
+                if name in (parameters or {}) and field.startswith(f"{group}_") and hasattr(spec, field):
+                    params[field.removeprefix(f"{group}_")] = getattr(spec, field)
+                    # The baseline's gain as "reference_<gain>", so that actuatorGainObs reads the log of the
+                    # searched scale. A run naming no gain scale writes no such key, as before.
+                    params[REFERENCE_PREFIX + field.removeprefix(f"{group}_")] = getattr(self.baseline, field)
+            out[group] = {k: float(v) for k, v in params.items()}
         return out
 
     # ---- emission and conversion --------------------------------------------
@@ -911,6 +984,13 @@ class DesignGeneratorBase(ABC):
         return xml
 
     def _lean_max(self) -> float:
+        """The largest lean a draw may take, zero where the lean is not searched.
+
+        An unsearched lean is never drawn, so every design stands in the pose solve_nominal_pose finds
+        for it, and check_nominal_pose tolerates only the rounding of the solved hip offset.
+        """
+        if "thigh_bend_offset" not in self.param_ranges:
+            return 0.0
         _, (lo, hi) = self.param_ranges["thigh_bend_offset"]
         return max(abs(lo), abs(hi))
 
@@ -981,20 +1061,26 @@ class FixedDesignGenerator(DesignGeneratorBase):
     Mirrors CMAESDesignGenerator._generate_individual, actuator parameters included, so the
     replayed robot is the one the search emitted. The base class's default ranges carry the
     scale or offset kind of every CMAES_PARAM_KEYS entry and the thigh_bend_offset range that
-    _lean_max reads, both as train.py gave them to the run.
+    _lean_max reads, both as train.py gave them to the run. Gain scales among *parameters* are
+    applied to the specification's gains, so a replayed design keeps the gains its search applied.
+
+    *picks* maps a joint group to the catalogue name of the actuator to be evaluated.
+    None, the default, keeps the baseline's actuator at every group.
+    A caller replaying a specific design opts in by passing the actuator picks.
     """
 
-    def __init__(self, parameters: dict[str, float], **kwargs):
+    def __init__(self, parameters: dict[str, float], picks: dict[str, str] | None = None, **kwargs):
         super().__init__(num_individuals=1, **kwargs)
         self.parameters = dict(parameters)
+        self.picks = dict(picks) if picks else None
 
     def generate_population(self, generation: int):
         return self._build_population(generation, range(self.num_individuals))
 
     def _generate_individual(self, generation: int, idx: int):
         self._current_parameters = dict(self.parameters)
-        spec = self._spec_from_parameters(self.parameters)
-        return spec, self._actuator_params(spec)
+        spec = self._spec_from_parameters(self.parameters, self.picks)
+        return spec, self._actuator_params(spec, self.parameters)
 
 
 # ---------------------------------------------------------------------------
@@ -1005,8 +1091,11 @@ class FixedDesignGenerator(DesignGeneratorBase):
 class CMAESDesignGenerator(DesignGeneratorBase):
     """Generates robot designs by sampling from a CMA-ES search distribution.
 
-    The design vector is the unit-hypercube encoding of the parameters named by
-    :data:`CMAES_PARAM_KEYS`, the two length scales and the two pose offsets.
+    The design vector is the unit-hypercube encoding of the keys of
+    :data:`CMAES_PARAM_KEYS` that ``param_ranges`` names, the two length scales and
+    the two pose offsets where it names none.  A gain scale among them is applied
+    by ``_actuator_params`` to the actuators of the emitted design, and a geometry
+    key left unnamed keeps the baseline's value.
     CMA-ES adapts the multivariate Gaussian search distribution from the
     per-individual mean episode return reported by :class:`CoptOnPolicyRunner`.
     """
@@ -1036,6 +1125,12 @@ class CMAESDesignGenerator(DesignGeneratorBase):
         tolcat: float | None = None,
         filters: list[str] | None = None,
         filter_params: dict | None = None,
+        geometry_scale_start: float = 0.05,
+        pick_scale_start: float = 0.05,
+        pick_prior_baseline: float = 0.5,
+        reference_actuators: dict[str, str] | None = None,
+        pick_schedule: str = "nearest",
+        pick_start_count: int = 3,
     ) -> None:
         super().__init__(
             family=family,
@@ -1046,6 +1141,32 @@ class CMAESDesignGenerator(DesignGeneratorBase):
             filters=filters,
             filter_params=filter_params,
         )
+        # The initial scales of the continuous and the categorical blocks, CMAESCfg.geometry_scale_start,
+        # pick_scale_start and pick_prior_baseline. The defaults are the constants every run before
+        # 2026-11-25 used. See /ws/plans/copt_improvement.md section 6.2.
+        for name, value in (("geometry_scale_start", geometry_scale_start), ("pick_scale_start", pick_scale_start)):
+            if not 0.0 < float(value) <= 1.0:
+                raise ValueError(f"{name} must lie in (0, 1], got {value}")
+        if not 0.0 < float(pick_prior_baseline) < 1.0:
+            raise ValueError(f"pick_prior_baseline must lie in (0, 1), got {pick_prior_baseline}")
+        self._geometry_scale_start = float(geometry_scale_start)
+        self._pick_scale_start = float(pick_scale_start)
+        self._pick_prior_baseline = float(pick_prior_baseline)
+        # The reference actuator of every group, CMAESCfg.reference_actuators, None attaching no reference.
+        self._reference_params = (
+            self._resolve_reference_actuators(reference_actuators) if reference_actuators else None
+        )
+        self._reference_names = dict(reference_actuators or {})
+        # How the random phase widens the actuator choice, CMAESCfg.pick_schedule and pick_start_count.
+        if pick_schedule not in ("nearest", "window_from_reference"):
+            raise ValueError(f"pick_schedule must be 'nearest' or 'window_from_reference', got {pick_schedule!r}")
+        if pick_schedule == "window_from_reference" and not self._reference_params:
+            raise ValueError("pick_schedule 'window_from_reference' needs reference_actuators")
+        if int(pick_start_count) < 1:
+            raise ValueError(f"pick_start_count must be at least 1, got {pick_start_count}")
+        self._pick_schedule = pick_schedule
+        self._pick_start_count = int(pick_start_count)
+        self._window_cache: dict[str, tuple[list[list[str]], list[list[str]]]] = {}
         # pycma's tolerances, see plans/copt_training_refinement.md section 3. None, the default,
         # leaves pycma's 1e-11, 1e-11 and 1e-12, as every run before 2026-10-28.
         self._tolerances: dict[str, float] = {
@@ -1065,10 +1186,16 @@ class CMAESDesignGenerator(DesignGeneratorBase):
         self._last_range = float("inf")
         self._stop: list[str] = []
         self.late_start_prior_num_individual = late_start_prior_pop_size
-        # Restrict CMA-ES to CMAES_PARAM_KEYS.
-        # Caller-supplied param_ranges may tune the bounds of these keys
-        # but cannot add new dimensions (any extras would be inert).
-        self.param_ranges = {k: self.param_ranges[k] for k in CMAES_PARAM_KEYS}
+        # Restrict CMA-ES to the keys of CMAES_PARAM_KEYS the caller's param_ranges names, in that order,
+        # so the ranges alone decide what is tuned. No ranges at all search the four geometry keys, the
+        # default every caller passing none has always had. The argument is read rather than
+        # self.param_ranges, into which _typed_ranges merged every default.
+        named = param_ranges or dict.fromkeys(k for k in SPEC_PARAM_FIELDS if k not in GAIN_PARAM_KEYS)
+        self.param_ranges = {k: self.param_ranges[k] for k in CMAES_PARAM_KEYS if k in named}
+        spec_fields = self.baseline.to_dict()
+        for key in self.param_ranges:
+            if SPEC_PARAM_FIELDS[key] not in spec_fields:
+                raise ValueError(f"{key} names no field of the {family} specification")
 
         self.param_keys: list[str] = [k for k in self.param_ranges if k in self.searched_keys]
         self.num_params: int = len(self.param_keys)
@@ -1113,6 +1240,27 @@ class CMAESDesignGenerator(DesignGeneratorBase):
         x0 = np.array([self._initial_value(k) for k in self.param_keys]) - lo
         # A zero-width range pins its parameter wherever the mean sits, so it keeps the former 0.5.
         return np.divide(x0, span, out=np.full(self.num_params, 0.5), where=span > 0)
+
+    def _resolve_reference_actuators(self, names: dict[str, str]) -> dict[str, dict[str, float]]:
+        """The REFERENCE_PARAM_KEYS values of the simulation-complete catalogue entry named for every joint group,
+        computed exactly as _actuator_params computes a pick's, so that a pick equal to its reference reads 0."""
+        catalog = {a.name: a for a in self.family.catalog()}
+        groups = list(self.family.groups)
+        if sorted(names) != sorted(groups):
+            raise ValueError(f"reference_actuators must name every joint group of the {self.family.name}, "
+                             f"{groups}, got {sorted(names)}")
+        out: dict[str, dict[str, float]] = {}
+        for group in groups:
+            name = names[group]
+            if name not in catalog:
+                raise ValueError(f"reference actuator {name!r} of group {group!r} is not a simulation-complete "
+                                 f"entry of the {self.family.name} catalogue, {sorted(catalog)}")
+            values = {**catalog[name].sim_params(), **_housing_params(catalog[name])}
+            missing = [key for key in REFERENCE_PARAM_KEYS if key not in values]
+            if missing:
+                raise ValueError(f"reference actuator {name!r} states no {missing}")
+            out[group] = {key: float(values[key]) for key in REFERENCE_PARAM_KEYS}
+        return out
 
     def _check_dimension(self) -> None:
         assert self._es.N == self.num_params, (
@@ -1202,7 +1350,7 @@ class CMAESDesignGenerator(DesignGeneratorBase):
         def mean(generation: int, idx: int):
             self._current_parameters = dict(values)
             spec = self._spec_from_parameters(values, picks)
-            return spec, self._actuator_params(spec)
+            return spec, self._actuator_params(spec, values)
 
         one = self._build_population(generation, range(1), individual=mean, filtered=False)
         n = self.num_individuals
@@ -1223,7 +1371,7 @@ class CMAESDesignGenerator(DesignGeneratorBase):
             parameters = self._denormalise(self._pending_solutions[idx])
         self._current_parameters = parameters
         spec = self._spec_from_parameters(parameters)
-        return spec, self._actuator_params(spec)
+        return spec, self._actuator_params(spec, parameters)
 
     def _denormalise(self, x) -> dict[str, float]:
         parameters: dict[str, float] = {}
@@ -1281,7 +1429,8 @@ class GrowingDesignDistCMAESDesignGenerator(CMAESDesignGenerator):
             s = 0.1
             # Total number of generations of random population sampling
             n = self.late_start_it
-            scale = 0.95 * (generation / (n - s)) + 0.05
+            s0 = self._geometry_scale_start
+            scale = (1.0 - s0) * (generation / (n - s)) + s0
             parameters = self._sample_parameter_v2(rng, scale)
         else:
             assert self._pending_solutions is not None, (
@@ -1290,7 +1439,7 @@ class GrowingDesignDistCMAESDesignGenerator(CMAESDesignGenerator):
             parameters = self._denormalise(self._pending_solutions[idx])
         self._current_parameters = parameters
         spec = self._spec_from_parameters(parameters)
-        return spec, self._actuator_params(spec)
+        return spec, self._actuator_params(spec, parameters)
 
 
 # ---------------------------------------------------------------------------
@@ -1334,8 +1483,10 @@ class CatCMAESDesignGenerator(CMAESDesignGenerator):
         self.cat_names: list[str] = names
 
     def _growth_scale(self, generation: int) -> float:
-        """The random phase's widening, 0.05 at generation 0 and about 1 at its last, the geometry's own schedule."""
-        return 0.95 * (generation / (self.late_start_it - 0.1)) + 0.05
+        """The random phase's widening, geometry_scale_start at generation 0 and about 1 at its last, the geometry's
+        own schedule."""
+        s0 = self._geometry_scale_start
+        return (1.0 - s0) * (generation / (self.late_start_it - 0.1)) + s0
 
     def _neighbours(self, group: str) -> list[str]:
         """The shelf ordered by actuator_distance from the base robot's pick for *group*, nearest first.
@@ -1352,22 +1503,80 @@ class CatCMAESDesignGenerator(CMAESDesignGenerator):
                                                         self.cat_names.index(name)))
 
     def _pick_scale(self, generation: int) -> float:
-        """The share of each group's shelf the random phase draws from, 0.05 at generation 0 and 1 at its last.
+        """The share of each group's shelf the random phase draws from, pick_scale_start at generation 0 and 1 at its last.
 
         The geometry's schedule, _growth_scale, with its end pinned to the random phase's last generation,
         late_start_it - 1, which _growth_scale reaches only at about 0.94 for 15 generations, so that every
         actuator is met before CMA-ES begins.
         """
         last = self.late_start_it - 1
-        return 1.0 if last <= 0 else min(1.0, 0.05 + 0.95 * generation / last)
+        s0 = self._pick_scale_start
+        return 1.0 if last <= 0 else min(1.0, s0 + (1.0 - s0) * generation / last)
+
+    def _window_ranks(self, group: str) -> tuple[list[list[str]], list[list[str]]]:
+        """The admissible ranks of *group* above and below its reference, for pick_schedule "window_from_reference".
+
+        Each rank is the list of shelf names whose simulator and housing values are identical, such as the
+        quadruped's A1-ABAD and A1-HIP. Only entries every filter admits whatever the geometry, FilterBase.
+        admits_actuator, are ranked. The upper ranks, the reference's first, ascend in the log of the effort limit
+        over the reference's, and the lower ranks descend from just below it, ties going to the reference and then
+        to the nearer by actuator_distance. See /ws/plans/copt_improvement.md section 7.4.
+        """
+        if group in self._window_cache:
+            return self._window_cache[group]
+        catalog = {a.name: a for a in self.family.catalog()}
+        reference = catalog[self._reference_names[group]]
+        ref_effort = self._reference_params[group]["effort_limit"]
+        filters = getattr(self, "filters", None) or []
+        ranks: dict[tuple, list[str]] = {}
+        for name in self.cat_names:
+            actuator = catalog[name]
+            params = {**actuator.sim_params(), **_housing_params(actuator)}
+            if not all(f.admits_actuator(group, params) for f in filters):
+                continue
+            ranks.setdefault(tuple(sorted((k, round(float(v), 9)) for k, v in params.items())), []).append(name)
+        keyed = []
+        for names in ranks.values():
+            effort = {**catalog[names[0]].sim_params()}["effort_limit"]
+            r = math.log(effort / ref_effort)
+            is_ref = reference.name in names
+            keyed.append((r, not is_ref, min(actuator_distance(catalog[n], reference) for n in names),
+                          min(self.cat_names.index(n) for n in names), names))
+        upper = [k[-1] for k in sorted((k for k in keyed if k[0] >= -1e-9), key=lambda k: k[:4])]
+        lower = [k[-1] for k in sorted((k for k in keyed if k[0] < -1e-9), key=lambda k: (-k[0],) + k[1:4])]
+        if not upper or reference.name not in upper[0]:
+            raise ValueError(f"the reference {reference.name!r} of group {group!r} is not admitted by the filters, "
+                             "so the actuator window has no anchor")
+        self._window_cache[group] = (upper, lower)
+        return upper, lower
+
+    def _window_support(self, group: str, generation: int) -> list[list[str]]:
+        """The ranks of *group*'s window at *generation*, pick_start_count ranks from the reference upward at
+        generation 0, both sides growing linearly to every admissible rank at the random phase's last generation."""
+        upper, lower = self._window_ranks(group)
+        last = self.late_start_it - 1
+        fraction = 1.0 if last <= 0 else min(1.0, max(0.0, generation / last))
+        start = min(len(upper), self._pick_start_count)
+        n_up = start + math.ceil((len(upper) - start) * fraction - 1e-9)
+        n_down = math.ceil(len(lower) * fraction - 1e-9)
+        return upper[:n_up] + lower[:n_down]
 
     def _random_phase_picks(self, rng: np.random.Generator, generation: int) -> dict[str, str]:
         """Each group's pick, uniform over the nearest ceil(scale K) of its K shelf entries to the base robot's.
 
-        Generation 0 gives every design the base robot's actuators, at most 20 entries to a shelf, and the
+        Generation 0 gives every design the base robot's actuators at the default pick_scale_start of 0.05, at most
+        20 entries to a shelf, and the
         last generation of the random phase the whole shelf, so the actuator choice widens with the
         geometry box. Before 2026-11-12 every group drew uniformly from the whole shelf from generation 0.
         """
+        if self._pick_schedule == "window_from_reference":
+            # Uniform over the window's ranks and then over the names of the rank, so twins are drawn as one.
+            picks = {}
+            for group in self.cat_groups:
+                support = self._window_support(group, generation)
+                rank = support[int(rng.integers(len(support)))]
+                picks[group] = rank[int(rng.integers(len(rank)))] if len(rank) > 1 else rank[0]
+            return picks
         scale = self._pick_scale(generation)
         picks = {}
         for group in self.cat_groups:
@@ -1392,8 +1601,9 @@ class CatCMAESDesignGenerator(CMAESDesignGenerator):
         for row, group in enumerate(self.cat_groups):
             pick = getattr(self.baseline, self.family.spec_fields[group])
             if pick in self.cat_names:
-                cat_param[row, :] = 0.5 / (n_cat - 1)
-                cat_param[row, self.cat_names.index(pick)] = 0.5
+                p = self._pick_prior_baseline
+                cat_param[row, :] = (1.0 - p) / (n_cat - 1)
+                cat_param[row, self.cat_names.index(pick)] = p
         return CatCMAwM(
             x_space=x_space,
             c_space=c_space,
@@ -1410,6 +1620,11 @@ class CatCMAESDesignGenerator(CMAESDesignGenerator):
         assert got == int(self.num_individuals), (
             f"Checkpoint population size mismatch: pickled {got}, "
             f"expected {self.num_individuals}"
+        )
+        # The continuous dimension, zero without a continuous block, so that a checkpoint resumed under
+        # another set of gain scales is refused rather than decoded against the wrong ranges.
+        assert int(self._es._Nco) == self.num_params, (
+            f"Checkpoint dimension mismatch: pickled {self._es._Nco}, expected {self.num_params}"
         )
 
     def _dumps(self) -> bytes:
@@ -1596,7 +1811,7 @@ class CatCMAESDesignGenerator(CMAESDesignGenerator):
             picks = self._picks_from_solution(solution)
         self._current_parameters = parameters
         spec = self._spec_from_parameters(parameters, picks)
-        return spec, self._actuator_params(spec)
+        return spec, self._actuator_params(spec, parameters)
 
 
 # ---------------------------------------------------------------------------

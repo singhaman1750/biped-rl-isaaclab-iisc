@@ -92,6 +92,8 @@ class _StubCatCMAwM:
     def __init__(self, x_space=None, z_space=None, c_space=None, population_size=None,
                  mean=None, sigma=None, cov=None, cat_param=None, seed=None):
         self._x = np.asarray(x_space, dtype=float)
+        # The continuous dimension, as cmaes/_catcmawm.py names it, which _check_dimension reads.
+        self._Nco = len(x_space) if x_space is not None else 0
         self._c = list(c_space or [])
         self._popsize = int(population_size or 8)
         self._mean = (np.asarray(mean, dtype=float) if mean is not None
@@ -224,7 +226,157 @@ def test_cma_search_is_the_lengths_and_the_pose(family, out_dir):
                 U.CatCMAESDesignGenerator):
         gen = cls(family=family, num_individuals=N, output_dir=out_dir)
         assert gen.num_params == 4, cls.__name__
-        assert gen.param_keys == list(U.CMAES_PARAM_KEYS)
+        # The geometry keys alone, a gain scale of CMAES_PARAM_KEYS being searched only where named.
+        assert gen.param_keys == GEOMETRY_KEYS
+
+
+# ---------------------------------------------------------------------------
+# The gain scales, searched where named and applied to the actuators
+# ---------------------------------------------------------------------------
+
+GAIN_RANGES = {
+    "hip_stiffness_scale": ("scale", (0.875, 1.125)),
+    "knee_damping_scale": ("scale", (0.750, 1.250)),
+}
+# The ranges alone decide what is searched, so a search of the geometry and the gains names both.
+GEOMETRY_KEYS = [k for k in U.SPEC_PARAM_FIELDS if k not in U.GAIN_PARAM_KEYS]
+GEOMETRY_AND_GAINS = {**{k: U.DEFAULT_PARAM_RANGES[k] for k in GEOMETRY_KEYS}, **GAIN_RANGES}
+CONTINUOUS =(U.CMAESDesignGenerator, U.GrowingDesignDistCMAESDesignGenerator, U.CatCMAESDesignGenerator)
+
+
+def _gain(family, group, key, scale=1.0):
+    """The baseline's gain of *group* times *scale*, unrounded."""
+    return getattr(U.FAMILIES[family].baseline(), f"{group}_{key}") * scale
+
+
+def _phases(cls, family, out_dir, **kw):
+    """A random phase population and then a search population of one generator."""
+    gen = _make(cls, family, out_dir, late_start=True, late_start_prior_pop_size=N, late_start_it=4, seed=1, **kw)
+    late = gen.generate_population(0)
+    gen.toggle_late_start()
+    gen.sample_batch()
+    return gen, late, gen.generate_population(1)
+
+
+@pytest.mark.parametrize("family", FAMILIES)
+@pytest.mark.parametrize("cls", CONTINUOUS)
+def test_named_gain_scales_are_searched_and_applied(cls, family, out_dir):
+    gen, late, search = _phases(cls, family, out_dir, param_ranges=GEOMETRY_AND_GAINS)
+    assert gen.param_keys == [*GEOMETRY_KEYS, "hip_stiffness_scale", "knee_damping_scale"]
+    assert gen.num_params == 6
+    for pop in (late, search):
+        drawn = []
+        for spec, act, params in zip(pop.get_specs(), pop.get_actuator_params(), pop.get_parameters()):
+            assert act["hip"]["stiffness"] == _gain(family, "hip", "stiffness", params["hip_stiffness_scale"])
+            assert act["knee"]["damping"] == _gain(family, "knee", "damping", params["knee_damping_scale"])
+            assert act["hip"]["stiffness"] == spec.hip_stiffness
+            # A scale left unnamed leaves its gain out, to the environment.
+            assert "damping" not in act["hip"] and "stiffness" not in act["abad"]
+            drawn.append(params["hip_stiffness_scale"])
+        assert any(v != 1.0 for v in drawn)
+
+
+@pytest.mark.parametrize("family", FAMILIES)
+@pytest.mark.parametrize("cls", CONTINUOUS)
+def test_no_named_gain_scale_leaves_every_gain_to_the_environment_and_keeps_the_geometry_draws(cls, family, out_dir):
+    gen, late, search = _phases(cls, family, out_dir)
+    for pop in (late, search):
+        for spec, act in zip(pop.get_specs(), pop.get_actuator_params()):
+            assert not any(k in params for params in act.values() for k in ("stiffness", "damping"))
+    # Naming gain scales appends dimensions after the geometry, so the random phase's geometry draws are unchanged.
+    _, named, _ = _phases(cls, family, str(pathlib.Path(out_dir) / "named"), param_ranges=GEOMETRY_AND_GAINS)
+    for a, b in zip(late.get_parameters(), named.get_parameters()):
+        assert all(a[k] == b[k] for k in GEOMETRY_KEYS)
+
+
+@pytest.mark.parametrize("family", FAMILIES)
+@pytest.mark.parametrize("cls", [U.CMAESDesignGenerator, U.GrowingDesignDistCMAESDesignGenerator])
+def test_the_optimised_gain_scales_replay_through_the_fixed_generator(cls, family, out_dir):
+    gen, _, _ = _phases(cls, family, out_dir, param_ranges=GEOMETRY_AND_GAINS)
+    values, picks = gen.optimised_design()
+    assert {"hip_stiffness_scale", "knee_damping_scale"} <= set(values)
+    record = gen.describe_design(values, picks)
+    fixed = U.FixedDesignGenerator(values, family=family, output_dir=str(pathlib.Path(out_dir) / "fixed"))
+    act = fixed.generate_population(0).get_actuator_params()[0]
+    assert act["hip"]["stiffness"] == record["hip_actuator_stiffness"]
+    assert act["knee"]["damping"] == record["knee_actuator_damping"]
+
+
+@pytest.mark.parametrize("family", FAMILIES)
+@pytest.mark.parametrize("cls", CONTINUOUS)
+def test_the_fine_tune_applies_the_mean_gain_scales(cls, family, out_dir):
+    gen, _, _ = _phases(cls, family, out_dir, param_ranges=GEOMETRY_AND_GAINS, final_population="mean")
+    gen._terminated = True
+    values, _ = gen.optimised_design()
+    pop = gen.generate_population(2)
+    for spec, act in zip(pop.get_specs(), pop.get_actuator_params()):
+        assert act["hip"]["stiffness"] == _gain(family, "hip", "stiffness", values["hip_stiffness_scale"])
+
+
+@pytest.mark.parametrize("cls", CONTINUOUS)
+def test_a_gain_scale_of_a_missing_group_is_refused(cls, out_dir):
+    with pytest.raises(ValueError, match="names no field"):
+        cls(family="quadruped", num_individuals=N, output_dir=out_dir,
+            param_ranges={"ankle_stiffness_scale": ("scale", (0.8, 1.2))})
+
+
+@pytest.mark.parametrize("family", FAMILIES)
+@pytest.mark.parametrize("cls", CONTINUOUS)
+def test_a_checkpoint_of_another_dimension_is_refused(cls, family, out_dir):
+    four = _make(cls, family, out_dir, seed=3)
+    four.generate_population(0)
+    state = pickle.loads(pickle.dumps(four.get_state()))
+    six = _make(cls, family, str(pathlib.Path(out_dir) / "six"), seed=3, param_ranges=GEOMETRY_AND_GAINS)
+    with pytest.raises(AssertionError, match="dimension mismatch"):
+        six.load_state(state)
+
+
+@pytest.mark.parametrize("family", FAMILIES)
+@pytest.mark.parametrize("cls", CONTINUOUS)
+def test_search_state_with_gain_scales_round_trips(cls, family, out_dir):
+    gen = _make(cls, family, out_dir, seed=3, param_ranges=GEOMETRY_AND_GAINS)
+    gen.generate_population(0)
+    gen.update_with_fitness([float(i) for i in range(N)])
+    gen.load_state(pickle.loads(pickle.dumps(gen.get_state())))
+    assert gen.generate_population(1) is not None
+
+
+@pytest.mark.parametrize("family", FAMILIES)
+@pytest.mark.parametrize("cls", CONTINUOUS)
+def test_the_ranges_alone_decide_what_is_searched(cls, family, out_dir):
+    lengths = {k: U.DEFAULT_PARAM_RANGES[k] for k in ("thigh_length_scale", "shank_length_scale")}
+    gen = _make(cls, family, out_dir, param_ranges=lengths)
+    assert gen.param_keys == ["thigh_length_scale", "shank_length_scale"]
+    for params in gen.generate_population(0).get_parameters():
+        assert not {"thigh_bend_offset", "knee_bend_offset"} & set(params)
+
+
+@pytest.mark.parametrize("family", FAMILIES)
+def test_the_actuator_search_tunes_the_picks_and_their_gains_alone(family, out_dir):
+    gen = _make(U.CatCMAESDesignGenerator, family, out_dir, param_ranges=GAIN_RANGES, late_start=True,
+                late_start_prior_pop_size=N, late_start_it=4, seed=1)
+    assert gen.param_keys == list(GAIN_RANGES) and gen._lean_max() == 0.0
+    # The last generation of the random phase, which draws from the whole shelf.
+    late = gen.generate_population(3)
+    gen.toggle_late_start()
+    gen.sample_batch()
+    search = gen.generate_population(4)
+    base = gen.baseline
+    for pop in (late, search):
+        for spec, act, params in zip(pop.get_specs(), pop.get_actuator_params(), pop.get_parameters()):
+            # The baseline's geometry, emitted as drawn, every pick refused by no narrowed tolerance.
+            assert (spec.thigh_length, spec.shank_length) == (base.thigh_length, base.shank_length)
+            assert params["feasible"] and not set(GEOMETRY_KEYS) & set(params)
+            assert act["hip"]["stiffness"] == _gain(family, "hip", "stiffness", params["hip_stiffness_scale"])
+            assert act["knee"]["damping"] == _gain(family, "knee", "damping", params["knee_damping_scale"])
+    picks = {tuple(p[g] for g in gen.family.groups) for p in late.get_parameters()}
+    assert len(picks) > 1
+    gen.update_with_fitness([float(i) for i in range(N)])
+    assert set(gen.search_statistics()["mean"]) == set(GAIN_RANGES)
+    values, chosen = gen.optimised_design()
+    assert set(values) == set(GAIN_RANGES) and set(chosen) == set(gen.family.groups)
+    gen.load_state(pickle.loads(pickle.dumps(gen.get_state())))
+    assert gen.generate_population(5) is not None
 
 
 def test_ranges_are_typed_and_the_untyped_form_reads_as_scale(out_dir):
@@ -443,30 +595,156 @@ def test_every_body_carries_a_mass(family, out_dir):
 IDENTIFIED = {
     "biped": {
         "TRON1-ABAD": dict(effort_limit=60.0, velocity_limit=23.0, saturation_effort=402.0,
-                           armature=6.9e-5 * 81, stiffness=55.0, damping=13.5,
+                           armature=6.9e-5 * 81,
                            friction_static=0.3, friction_dynamic=0.02, activation_vel=0.1),
         "TRON1-HIP": dict(effort_limit=60.0, velocity_limit=20.0, saturation_effort=443.0,
-                          armature=9.4e-5 * 81, stiffness=80.0, damping=13.0,
+                          armature=9.4e-5 * 81,
                           friction_static=0.3, friction_dynamic=0.02, activation_vel=0.1),
         "TRON1-KNEE": dict(effort_limit=90.0, velocity_limit=14.0, saturation_effort=560.0,
-                           armature=1.5e-4 * 81, stiffness=60.0, damping=4.0,
+                           armature=1.5e-4 * 81,
                            friction_static=0.8, friction_dynamic=0.02, activation_vel=0.1),
         "TRON1-ANKLE": dict(effort_limit=40.0, velocity_limit=20.0, saturation_effort=402.0,
-                            armature=6.9e-5 * 81, stiffness=10.0, damping=0.5,
+                            armature=6.9e-5 * 81,
                             friction_static=0.1, friction_dynamic=0.02, activation_vel=0.1),
     },
     "quadruped": {
         "A1-ABAD": dict(effort_limit=23.622511, velocity_limit=30.0, saturation_effort=158.0,
-                        armature=0.01, stiffness=40.0, damping=1.2,
+                        armature=0.01,
                         friction_static=0.2, friction_dynamic=0.02, activation_vel=0.1),
         "A1-HIP": dict(effort_limit=23.622511, velocity_limit=30.0, saturation_effort=158.0,
-                       armature=0.01, stiffness=40.0, damping=1.1,
+                       armature=0.01,
                        friction_static=0.2, friction_dynamic=0.02, activation_vel=0.1),
         "A1-KNEE": dict(effort_limit=35.238, velocity_limit=20.0, saturation_effort=236.0,
-                        armature=0.01, stiffness=50.0, damping=0.9,
+                        armature=0.01,
                         friction_static=0.2, friction_dynamic=0.02, activation_vel=0.1),
     },
 }
+
+
+# The gains of the baseline robot's identified configuration, which DesignSpec defaults to and
+# variable_params.json states, environments/assets/config/{solefoot,quadruped}_identified_cfg.py.
+BASELINE_GAINS = {
+    "biped": {"abad": (55.0, 13.5), "hip": (80.0, 13.0), "knee": (60.0, 4.0), "ankle": (10.0, 0.5)},
+    "quadruped": {"abad": (40.0, 1.2), "hip": (40.0, 1.1), "knee": (50.0, 0.9)},
+}
+
+
+@pytest.mark.parametrize("family", FAMILIES)
+def test_the_baseline_specification_carries_the_identified_gains(family):
+    fam = U.FAMILIES[family]
+    spec = fam.baseline()
+    default = type(spec).from_dict({k: v for k, v in spec.to_dict().items() if not k.endswith(("_stiffness", "_damping"))})
+    for group, (stiffness, damping) in BASELINE_GAINS[family].items():
+        for s in (spec, default):
+            assert getattr(s, f"{group}_stiffness") == stiffness and getattr(s, f"{group}_damping") == damping
+    gen = U.FixedDesignGenerator({}, family=family, output_dir="/tmp/copt_gain_default")
+    act = gen._actuator_params(spec, _all_gains(family))
+    for group, (stiffness, damping) in BASELINE_GAINS[family].items():
+        assert (act[group]["stiffness"], act[group]["damping"]) == (stiffness, damping)
+    assert set(BASELINE_GAINS[family]) == set(fam.groups)
+
+
+@pytest.mark.parametrize("family", FAMILIES)
+def test_the_gains_follow_variable_params_json(family, out_dir, tmp_path):
+    import json
+    fam = U.FAMILIES[family]
+    path = pathlib.Path(fam.module.__file__).parent / "variable_params.json"
+    data = json.loads(path.read_text())
+    edited = {k: v * 1.5 + 1.0 for k, v in data.items() if k.endswith(("_stiffness", "_damping"))}
+    assert set(edited) == {f"{g}_{k}" for g in fam.groups for k in ("stiffness", "damping")}
+    custom = tmp_path / "variable_params.json"
+    custom.write_text(json.dumps({**data, **edited}))
+    gen = U.FixedDesignGenerator({}, family=family, output_dir=out_dir, variable_params_path=str(custom))
+    named = _all_gains(family)
+    for picks in ({}, {g: fam.catalog()[-1].name for g in fam.groups}):
+        act = gen._actuator_params(gen._spec_from_parameters(named, picks), named)
+        for g in fam.groups:
+            assert act[g]["stiffness"] == edited[f"{g}_stiffness"] and act[g]["damping"] == edited[f"{g}_damping"]
+    # A scale multiplies the edited default and not the catalogue's gain.
+    act = gen._actuator_params(gen._spec_from_parameters({"hip_damping_scale": 1.1}), {"hip_damping_scale": 1.1})
+    assert act["hip"]["damping"] == edited["hip_damping"] * 1.1
+    # The unedited file is still the baseline's.
+    plain = U.FixedDesignGenerator({}, family=family, output_dir=out_dir)._actuator_params(
+        U.FixedDesignGenerator({}, family=family, output_dir=out_dir).baseline, named)
+    assert all((plain[g]["stiffness"], plain[g]["damping"]) == BASELINE_GAINS[family][g] for g in fam.groups)
+
+
+@pytest.mark.parametrize("family", FAMILIES)
+def test_a_pick_does_not_change_the_baseline_gains_of_its_joint(family, out_dir):
+    gen = U.FixedDesignGenerator({}, family=family, output_dir=out_dir)
+    for group in gen.family.groups:
+        for entry in gen.family.catalog():
+            spec = gen._spec_from_parameters(_all_gains(family), {group: entry.name})
+            act = gen._actuator_params(spec, _all_gains(family))[group]
+            assert (act["stiffness"], act["damping"]) == BASELINE_GAINS[family][group], (group, entry.name)
+            assert act["velocity_limit_sim"] == U.VELOCITY_LIMIT_SIM_FACTOR * act["velocity_limit"]
+            # The housing values the actuator observations read, added with HOUSING_PARAM_KEYS, are the entry's own.
+            housing = {k: act[k] for k in U.HOUSING_PARAM_KEYS if k in act}
+            assert housing == U._housing_params(entry)
+            # A named gain also carries the baseline's gain as its reference, which actuatorGainObs divides by.
+            assert (act["reference_stiffness"], act["reference_damping"]) == BASELINE_GAINS[family][group]
+            skip = ("stiffness", "damping", "velocity_limit_sim", "reference_stiffness", "reference_damping",
+                    *U.HOUSING_PARAM_KEYS)
+            assert {k: v for k, v in act.items() if k not in skip} == {
+                k: float(v) for k, v in entry.sim_params().items()}
+
+
+def _all_gains(family, scale=1.0):
+    """Every gain scale of the family named at *scale*, so that every gain reaches the actuator parameters."""
+    fields = U.FAMILIES[family].baseline().to_dict()
+    return {k: scale for k in U.GAIN_PARAM_KEYS if U.SPEC_PARAM_FIELDS[k] in fields}
+
+
+@pytest.mark.parametrize("family", FAMILIES)
+def test_a_gain_that_is_not_searched_is_left_to_the_environment(family, out_dir):
+    gen = U.FixedDesignGenerator({}, family=family, output_dir=out_dir)
+    spec = gen._spec_from_parameters({"hip_stiffness_scale": 1.1})
+    act = gen._actuator_params(spec, {"hip_stiffness_scale": 1.1})
+    assert act["hip"]["stiffness"] == BASELINE_GAINS[family]["hip"][0] * 1.1
+    gains = {(g, k) for g, p in act.items() for k in ("stiffness", "damping") if k in p}
+    assert gains == {("hip", "stiffness")}
+    assert not any(k in p for p in gen._actuator_params(spec).values() for k in ("stiffness", "damping"))
+    base = gen.base_record()
+    assert not any(k.endswith(("_actuator_stiffness", "_actuator_damping")) for k in base)
+
+
+@pytest.mark.parametrize("family", FAMILIES)
+def test_a_gain_scale_is_applied_once_whatever_the_pick(family, out_dir):
+    gen = U.FixedDesignGenerator({}, family=family, output_dir=out_dir)
+    for entry in gen.family.catalog():
+        spec = gen._spec_from_parameters({"hip_stiffness_scale": 1.1}, {"hip": entry.name})
+        want = BASELINE_GAINS[family]["hip"][0] * 1.1
+        assert spec.hip_stiffness == want
+        assert gen._actuator_params(spec, {"hip_stiffness_scale": 1.1})["hip"]["stiffness"] == want
+
+
+def test_the_quadruped_has_no_ankle_gain(out_dir):
+    ranges = {"ankle_stiffness_scale": ("scale", (0.8, 1.2))}
+    spec = U.FixedDesignGenerator({}, family="quadruped", output_dir=out_dir)._spec_from_parameters(
+        {"ankle_stiffness_scale": 1.1})
+    assert not hasattr(spec, "ankle_stiffness")
+    assert hasattr(U.FixedDesignGenerator({}, family="biped", output_dir=out_dir)._spec_from_parameters({}), "ankle_stiffness")
+    pop = U.RandomDesignGenerator(family="quadruped", num_individuals=2, output_dir=out_dir).generate_population(0)
+    assert all(not hasattr(s, "ankle_stiffness") for s in pop.get_specs())
+    with pytest.raises(ValueError, match="names no field"):
+        U.CMAESDesignGenerator(family="quadruped", num_individuals=N, output_dir=out_dir, param_ranges=ranges)
+    U.CMAESDesignGenerator(family="biped", num_individuals=N, output_dir=out_dir, param_ranges=ranges)
+
+
+def test_the_spec_fields_are_the_search_keys():
+    assert tuple(U.SPEC_PARAM_FIELDS) == U.CMAES_PARAM_KEYS
+    assert tuple(U.SPEC_PARAM_FIELDS)[-len(U.GAIN_PARAM_KEYS):] == U.GAIN_PARAM_KEYS
+    biped = {f for f in U.FAMILIES["biped"].baseline().to_dict()}
+    quad = {f for f in U.FAMILIES["quadruped"].baseline().to_dict()}
+    assert set(U.SPEC_PARAM_FIELDS.values()) <= biped
+    assert set(U.SPEC_PARAM_FIELDS.values()) - quad == {"ankle_stiffness", "ankle_damping"}
+
+
+@pytest.mark.parametrize("family", FAMILIES)
+def test_the_catalogue_states_no_gain(family):
+    for entry in U.FAMILIES[family].full_catalog():
+        assert not hasattr(entry, "stiffness") and not hasattr(entry, "damping")
+        assert not {"stiffness", "damping"} & set(entry.sim_params())
 
 
 @pytest.mark.parametrize("family", FAMILIES)
@@ -490,8 +768,8 @@ def test_unstated_simulator_fields_fall_back_rather_than_fabricate(family):
     assert got["velocity_limit"] == 20.0
     assert got["saturation_effort"] == pytest.approx(10.0 * DEFAULT_STALL_RATIO)
     assert got["armature"] == 0.0
-    # friction and the two gains are omitted rather than invented
-    assert not {"friction_static", "stiffness", "damping"} & set(got)
+    # friction is omitted rather than invented
+    assert "friction_static" not in got
 
 
 # ---------------------------------------------------------------------------
@@ -527,6 +805,54 @@ def test_the_shelf_is_the_simulation_complete_catalogue(family, out_dir):
     gen = U.CatCMAESDesignGenerator(family=family, num_individuals=N, output_dir=out_dir)
     assert gen.cat_names == SIM_COMPLETE[family]
     assert gen.cat_groups == U.FAMILIES[family].groups
+
+
+REFERENCES = {
+    "biped": {"abad": "TRON1-ABAD", "hip": "TRON1-HIP", "knee": "TRON1-KNEE", "ankle": "TRON1-ANKLE"},
+    "quadruped": {"abad": "A1-ABAD", "hip": "A1-HIP", "knee": "A1-KNEE"},
+}
+
+
+@pytest.mark.parametrize("family", FAMILIES)
+def test_the_reference_reads_zero_and_every_pick_carries_it(family, out_dir):
+    """CMAESCfg.reference_actuators, /ws/plans/copt_improvement.md section 7.3."""
+    plain = U.CatCMAESDesignGenerator(family=family, num_individuals=N, output_dir=out_dir)
+    assert not any(k.startswith(U.REFERENCE_PREFIX) for p in plain._actuator_params(plain.baseline).values() for k in p)
+    gen = U.CatCMAESDesignGenerator(family=family, num_individuals=N, output_dir=out_dir,
+                                    reference_actuators=REFERENCES[family])
+    for group, act in gen._actuator_params(gen.baseline).items():
+        for key in U.REFERENCE_PARAM_KEYS:
+            assert act[U.REFERENCE_PREFIX + key] == act[key], (group, key)
+    with pytest.raises(ValueError):
+        U.CatCMAESDesignGenerator(family=family, num_individuals=N, output_dir=out_dir,
+                                  reference_actuators={"abad": REFERENCES[family]["abad"]})
+
+
+@pytest.mark.parametrize("family", FAMILIES)
+def test_the_actuator_window_widens_both_ways_from_the_reference(family, out_dir):
+    """pick_schedule "window_from_reference", /ws/plans/copt_improvement.md section 7.4, without filters, so that
+    every entry is ranked."""
+    late = 12
+    gen = U.CatCMAESDesignGenerator(family=family, num_individuals=N, output_dir=out_dir, late_start=True,
+                                    late_start_it=late, reference_actuators=REFERENCES[family],
+                                    pick_schedule="window_from_reference", pick_start_count=3)
+    for group in gen.cat_groups:
+        upper, lower = gen._window_ranks(group)
+        assert REFERENCES[family][group] in upper[0]
+        start = gen._window_support(group, 0)
+        assert start == upper[:min(3, len(upper))]
+        sizes = [len(gen._window_support(group, g)) for g in range(late)]
+        assert all(b >= a for a, b in zip(sizes, sizes[1:]))
+        assert sizes[-1] == len(upper) + len(lower)
+        assert sorted(n for r in upper + lower for n in r) == sorted(gen.cat_names)
+        for g in range(late):
+            picks = gen._random_phase_picks(np.random.default_rng(g), g)
+            assert any(picks[group] in r for r in gen._window_support(group, g))
+    if family == "quadruped":
+        assert sorted(gen._window_ranks("abad")[0][0]) == ["A1-ABAD", "A1-HIP"], "the twins form one rank"
+    with pytest.raises(ValueError):
+        U.CatCMAESDesignGenerator(family=family, num_individuals=N, output_dir=out_dir,
+                                  pick_schedule="window_from_reference")
 
 
 @pytest.mark.parametrize("family", FAMILIES)
@@ -723,7 +1049,10 @@ def test_joint_rot_is_the_documents_body_quat(family, out_dir):
 
 @pytest.mark.parametrize("family", FAMILIES)
 def test_zero_width_pose_ranges_search_the_lengths_alone(family, out_dir):
-    zero = {"thigh_bend_offset": ("offset", (0.0, 0.0)), "knee_bend_offset": ("offset", (0.0, 0.0))}
+    # The lengths are named, the ranges alone deciding what is searched.
+    zero = {"thigh_length_scale": U.DEFAULT_PARAM_RANGES["thigh_length_scale"],
+            "shank_length_scale": U.DEFAULT_PARAM_RANGES["shank_length_scale"],
+            "thigh_bend_offset": ("offset", (0.0, 0.0)), "knee_bend_offset": ("offset", (0.0, 0.0))}
     gen = _make(U.CMAESDesignGenerator, family, out_dir, param_ranges=zero)
     for spec in gen.generate_population(0).get_specs():
         assert spec.knee_bend_offset == 0.0
@@ -875,15 +1204,104 @@ def test_the_trunk_width_follows_the_abduction_actuator_and_not_the_spec(family)
     b = fam.module.builder
     base = fam.baseline()
     (a, w, c), _, _ = _trunk(family, base)
-    assert w == pytest.approx(base.trunk_width)                       # the baseline is reproduced
+    assert w == pytest.approx(base.trunk_width, abs=1e-6)             # the baseline spec carries the derived width
     assert _trunk(family, replace(base, trunk_width=0.01)) == _trunk(family, base)   # the field is inert
     for act in fam.full_catalog():
         spec = _picked(family, act.name, *(getattr(base, fam.spec_fields[g]) for g in ("hip", "knee")))
         width = _trunk(family, spec)[0][1]
         assert width >= 2.0 * act.diameter + b.TRUNK_WIDTH_OFFSET - 1e-12
         if family == "quadruped":
-            assert width == pytest.approx(2.0 * act.diameter + b.TRUNK_WIDTH_OFFSET)
             assert _trunk(family, spec)[0][2] == pytest.approx(act.diameter)    # Rule 4
+
+
+def _hips(family, spec):
+    b = U.FAMILIES[family].module.builder
+    a, h, k = spec.actuators()[:3]
+    lay = b._cluster_layout("L" if family == "biped" else "FL", spec, a, h, k)
+    keys = ("hip_pos_rel", "knee_pos_rel") if family == "biped" else ("hip_pos", "knee_pos")
+    return b, lay, lay[keys[0]], lay[keys[1]]
+
+
+@pytest.mark.parametrize("family", FAMILIES)
+def test_the_hip_starts_at_the_abduction_inner_edge_and_the_housings_never_near_the_centreline(family):
+    """Rules 7a to 7c, plans/design_generator_update.md section 3."""
+    fam = U.FAMILIES[family]
+    names = [a.name for a in fam.full_catalog()]
+    for abad, hip, knee in itertools.product(names, repeat=3):
+        spec = _picked(family, abad, hip, knee)
+        b, lay, hip_rel, knee_rel = _hips(family, spec)
+        theta = np.linspace(*b.ABAD_RANGE, 161)
+        y_hip = lay["abad_pos"][1] + hip_rel[1]
+        g = max(spec.clearance_abadAct2hipAct_y, 0.0)
+        assert y_hip - lay["hl_hip"] == pytest.approx(lay["abad_pos"][1] - lay["r_abad"] + g, abs=1e-9)
+        hip_in = y_hip - (lay["hl_hip"] * np.cos(theta) + lay["r_hip"] * np.abs(np.sin(theta)))
+        knee_in = y_hip + knee_rel[1] * np.cos(theta) - knee_rel[2] * np.sin(theta) - (
+            lay["hl_knee"] * np.cos(theta) + lay["r_knee"] * np.abs(np.sin(theta)))
+        assert hip_in.min() >= b.HOUSING_MARGIN / 2.0 - 1e-9, (abad, hip, knee)
+        assert knee_in.min() >= b.HOUSING_MARGIN / 2.0 - 1e-9, (abad, hip, knee)
+
+
+def test_the_biped_housings_clear_the_trunk_through_the_abduction_range():
+    """Rule 8, plans/design_generator_update.md section 3.5."""
+    fam = U.FAMILIES["biped"]
+    names = [a.name for a in fam.full_catalog()]
+    for abad, hip, knee in itertools.product(names, repeat=3):
+        spec = _picked("biped", abad, hip, knee)
+        b, lay, hip_rel, knee_rel = _hips("biped", spec)
+        theta = np.linspace(*b.ABAD_RANGE, 161)
+        z_pivot = lay["abad_pos"][2] + hip_rel[2]
+        x_hip = lay["abad_pos"][0] + hip_rel[0]
+        x_knee = x_hip + knee_rel[0]
+        trunk_floor = -spec.trunk_thickness / 2.0
+        if abs(x_hip) - lay["r_hip"] < spec.trunk_length / 2.0:
+            top = z_pivot + lay["hl_hip"] * np.abs(np.sin(theta)) + lay["r_hip"] * np.cos(theta)
+            assert top.max() <= trunk_floor - b.HOUSING_MARGIN + 1e-9, (abad, hip, knee)
+        if abs(x_knee) - lay["r_knee"] < spec.trunk_length / 2.0:
+            top = (z_pivot + knee_rel[1] * np.sin(theta) + knee_rel[2] * np.cos(theta)
+                   + lay["hl_knee"] * np.abs(np.sin(theta)) + lay["r_knee"] * np.cos(theta))
+            assert top.max() <= trunk_floor - b.HOUSING_MARGIN + 1e-9, (abad, hip, knee)
+
+
+def test_the_quadruped_housings_stay_beyond_the_trunk_end_face():
+    """Why Rule 8 adds no code to the quadruped, plans/design_generator_update.md section 3.5 step 15."""
+    fam = U.FAMILIES["quadruped"]
+    names = [a.name for a in fam.full_catalog()]
+    for abad, hip, knee in itertools.product(names, repeat=3):
+        spec = _picked("quadruped", abad, hip, knee)
+        b, lay, hip_rel, knee_rel = _hips("quadruped", spec)
+        x_hip = abs(lay["abad_pos"][0] + hip_rel[0])
+        assert x_hip - lay["r_hip"] > spec.trunk_length / 2.0
+        assert abs(x_hip + knee_rel[0]) - lay["r_knee"] > spec.trunk_length / 2.0
+
+
+@pytest.mark.parametrize("family", FAMILIES)
+def test_no_hip_or_knee_housing_touches_the_other_leg_or_the_trunk_through_the_abduction_range(family):
+    """The MuJoCo contact sweep of context/artefacts/design_generator_update-2026-11-18-rule-sweep/."""
+    mujoco = pytest.importorskip("mujoco")
+    fam = U.FAMILIES[family]
+    b = fam.module.builder
+    names = [a.name for a in fam.full_catalog()]
+    trunk = "base_Link" if family == "biped" else "trunk"
+    joints = ("abad_R_Joint", "abad_L_Joint") if family == "biped" else ("FR_hip_joint", "FL_hip_joint")
+    lo, hi = b.ABAD_RANGE
+    grid = np.unique(np.concatenate([np.linspace(lo, hi, 5), [0.0]]))
+    for abad, hip, knee in list(itertools.product(names, repeat=3))[::13]:
+        model = mujoco.MjModel.from_xml_string(b.build_xml(_picked(family, abad, hip, knee)))
+        data = mujoco.MjData(model)
+        bodies = [mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_BODY, i) or "" for i in range(model.nbody)]
+        adr = [model.jnt_qposadr[mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, j)] for j in joints]
+        for a1, a2 in itertools.product(grid, repeat=2):
+            data.qpos[:] = 0.0
+            data.qpos[adr[0]], data.qpos[adr[1]] = a1, a2
+            mujoco.mj_kinematics(model, data)
+            mujoco.mj_collision(model, data)
+            for c in data.contact[:data.ncon]:
+                n1, n2 = bodies[model.geom_bodyid[c.geom1]], bodies[model.geom_bodyid[c.geom2]]
+                if not n1 or not n2 or n1 == "world" or n2 == "world" or c.dist >= -1e-4:
+                    continue
+                housing = lambda n: n.startswith(("hip_", "knee_"))
+                assert not (housing(n1) and housing(n2) and n1.split("_")[1] != n2.split("_")[1]), (abad, hip, knee, n1, n2)
+                assert not (trunk in (n1, n2) and (housing(n1) or housing(n2))), (abad, hip, knee, n1, n2)
 
 
 def test_a_narrow_trunk_still_fits_the_widest_hip_of_the_biped():

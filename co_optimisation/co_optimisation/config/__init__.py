@@ -1,1 +1,15 @@
-from .cmaes_cfg import CMAES_CFG_BY_FAMILY, BipedCMAESCfg, CMAESCfg, QuadrupedCMAESCfg, without_termination
+from .cmaes_cfg import (
+    CMAES_CFG_BY_DESIGN_SEARCH,
+    CMAES_CFG_BY_FAMILY,
+    DEFAULT_DESIGN_SEARCH,
+    BipedAGLLCMAESCfg,
+    BipedALLCMAESCfg,
+    BipedCMAESCfg,
+    BipedLLCMAESCfg,
+    CMAESCfg,
+    QuadrupedAGLLCMAESCfg,
+    QuadrupedALLCMAESCfg,
+    QuadrupedCMAESCfg,
+    QuadrupedLLCMAESCfg,
+    without_termination,
+)

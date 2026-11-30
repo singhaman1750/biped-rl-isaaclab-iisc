@@ -278,7 +278,7 @@ class CoptPPO(PPO):
                     )
                     num_aug = int(obs_batch.shape[0] / original_batch_size)
 
-                mean_actions_batch = self.policy.act_inference(obs_batch.detach().clone())
+                mean_actions_batch, _ = self.policy.act_inference(obs_batch.detach().clone())
                 action_mean_orig = mean_actions_batch[:original_batch_size]
                 _, actions_mean_symm_batch = data_augmentation_func(
                     obs=None, actions=action_mean_orig, env=self.symmetry["_env"]

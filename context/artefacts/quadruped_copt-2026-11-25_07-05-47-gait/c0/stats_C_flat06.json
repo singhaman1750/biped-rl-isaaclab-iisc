@@ -1,0 +1,44 @@
+{
+ "cond": "C_flat06",
+ "envs_kept": 32,
+ "env_seconds": 607.4,
+ "nominal_width_front": 0.2717,
+ "nominal_width_rear": 0.2717,
+ "torque_free_width": 0.1067,
+ "front_width_mean": 0.2809,
+ "front_width_p5": 0.2716,
+ "rear_width_mean": 0.0845,
+ "rear_width_p5": 0.0789,
+ "abad_outward_dev_mean_per_leg": [
+  0.0237,
+  0.0154,
+  -0.2505,
+  -0.2524
+ ],
+ "abad_abs_dev_mean_per_leg": 0.1411,
+ "touchdowns_per_s_per_foot": [
+  4.768,
+  4.773,
+  4.821,
+  4.798
+ ],
+ "duty_factor": [
+  0.349,
+  0.34,
+  0.509,
+  0.495
+ ],
+ "swing_s_median": 0.12,
+ "swing_s_p10_p90": [
+  0.1,
+  0.14
+ ],
+ "swings_below_0.15s": 0.991,
+ "frac_steps_all4_air": 0.0156,
+ "frac_steps_2_loaded": 0.7084,
+ "fwd_speed_mean": 0.6722,
+ "lat_speed_rms": 0.0379,
+ "roll_pitch_rate_rms": 1.0844,
+ "tilt_rms_deg": 6.301,
+ "abs_power_W": 59.29
+}

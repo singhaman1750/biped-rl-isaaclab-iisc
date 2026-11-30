@@ -1,0 +1,6 @@
+/ws/IsaacLab/logs/rsl_rl/copt_moral/2026-11-18_05-48-29/copt_usds/gen_0001 designs 100 mean sample collision share 0.039066666666666666 max 0.06333333333333334
+designs having each pair: [(('ankle_S_act', 'shank_S_Link', 'cross'), 100), (('shank_S_Link', 'shank_S_Link', 'cross'), 100), (('foot_S_Link', 'shank_S_Link', 'cross'), 74)]
+pair counts: [(('ankle_S_act', 'shank_S_Link', 'cross'), 1133), (('shank_S_Link', 'shank_S_Link', 'cross'), 563), (('foot_S_Link', 'shank_S_Link', 'cross'), 213)]
+/ws/IsaacLab/logs/rsl_rl/copt_moral/2026-11-18_05-48-29/copt_usds/gen_0002 designs 100 mean sample collision share 0.041400000000000006 max 0.06666666666666667
+designs having each pair: [(('shank_S_Link', 'shank_S_Link', 'cross'), 100), (('ankle_S_act', 'shank_S_Link', 'cross'), 100), (('foot_S_Link', 'shank_S_Link', 'cross'), 66)]
+pair counts: [(('ankle_S_act', 'shank_S_Link', 'cross'), 1315), (('shank_S_Link', 'shank_S_Link', 'cross'), 575), (('foot_S_Link', 'shank_S_Link', 'cross'), 143)]

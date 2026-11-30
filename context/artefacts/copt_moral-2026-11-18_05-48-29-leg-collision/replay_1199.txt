@@ -1,0 +1,45 @@
+designs 100 steps 1500 terminations 6590.0 episodes 6747.0 designs with >=1 leg_contact termination 55
+terminations per design: mean 65.90 median 1.0 max 268
+
+BODY participation in terminating steps (share of leg_contact terminations in which the body was above threshold)
+  shank_S_Link        1.035  of which on terrain only  0.18
+  thigh_S_Link        0.068  of which on terrain only  0.17
+  abad_S_act          0.000  of which on terrain only  0.00
+  hip_S_act           0.000  of which on terrain only  0.00
+  knee_S_act          0.000  of which on terrain only  0.00
+
+PAIR participation in terminating steps
+  ('foot_S_Link', 'shank_S_Link', 'cross')  2306
+  ('ankle_S_act', 'shank_S_Link', 'cross')  298
+  ('shank_S_Link', 'thigh_S_Link', 'cross')  286
+  ('shank_S_Link', 'shank_S_Link', 'cross')  141
+  ('foot_S_Link', 'thigh_S_Link', 'cross')  27
+  ('ankle_S_act', 'thigh_S_Link', 'cross')  16
+  ('base_Link', 'thigh_S_Link', 'same')  4
+  ('thigh_S_Link', 'thigh_S_Link', 'cross')  2
+
+terrain-only terminations (no pair above threshold at the terminating step): None
+  total steps flagged with a leg body and no pair, as share of terminations 0.1960546282245827
+
+terminations only shank (shank is the sole active body type):
+  corr(term, thigh_length_scale) = +0.21
+  corr(term, shank_length_scale) = +0.02
+  corr(term, thigh_bend_offset) = +0.21
+  corr(term, knee_bend_offset) = +0.06
+  corr(term, spec_trunk_length) = +nan
+  corr(term, nominal_height) = +0.31
+  corr(term, total_mass) = -0.01
+  corr(term, spec_body_height) = +0.31
+  abad {'TRON1-ANKLE': 65.5, 'TMotor-AK10-9': 77.4, 'TRON1-ABAD': 55.8} {'TRON1-ANKLE': 33, 'TMotor-AK10-9': 32, 'TRON1-ABAD': 35}
+  hip {'TRON1-KNEE': 76.3, 'TRON1-ABAD': 56.1, 'TRON1-HIP': 65.3} {'TRON1-KNEE': 34, 'TRON1-ABAD': 34, 'TRON1-HIP': 32}
+  knee {'Bota-Roboticer-50': 79.5, 'TRON1-HIP': 46.2, 'TRON1-KNEE': 70.1} {'Bota-Roboticer-50': 34, 'TRON1-HIP': 31, 'TRON1-KNEE': 35}
+  ankle {'TRON1-ANKLE': 0.5, 'Bota-Roboticer-50': 0.5, 'TRON1-ABAD': 226.1} {'TRON1-ANKLE': 31, 'Bota-Roboticer-50': 40, 'TRON1-ABAD': 29}
+  corr(term,abad_actuator_diameter) +0.01
+  corr(term,abad_actuator_length) +0.08
+  corr(term,hip_actuator_diameter) +0.00
+  corr(term,hip_actuator_length) +nan
+  corr(term,knee_actuator_diameter) +0.09
+  corr(term,knee_actuator_length) +0.09
+  corr(term,ankle_actuator_diameter) +0.39
+  corr(term,ankle_actuator_length) -0.52
+terrain level corr nan

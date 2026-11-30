@@ -8,11 +8,15 @@ from isaaclab_rl.rsl_rl import (
     RslRlSymmetryCfg,
 )
 
-from environments.tasks.locomotion.mdp.symmetry.brs import compute_symmetric_states as brs_compute_symmetric_states
+from environments.tasks.locomotion.mdp.symmetry.brs import (
+    compute_symmetric_states as brs_compute_symmetric_states,
+)
 from environments.tasks.locomotion.mdp.symmetry.kscale import (
     compute_symmetric_states as kscale_compute_symmetric_states,
 )
-from environments.tasks.locomotion.mdp.symmetry.tron1 import compute_symmetric_states as tron1_compute_symmetric_states
+from environments.tasks.locomotion.mdp.symmetry.tron1 import (
+    compute_symmetric_states as tron1_compute_symmetric_states,
+)
 from environments.utils.wrappers.rsl_rl.rl_mlp_cfg import (
     EncoderCfg,
     RslRlPpoAlgorithmMlpCfg,
@@ -182,6 +186,69 @@ class SFCoptMorALRunnerCfg(SFCoptBaseRunnerCfg):
         "encoderIn": ["policy"],
         "gtEncoderOut": ["morphologyObs"],
     }
+
+
+@configclass
+class SFCoptALLRunnerCfg(SFCoptRunnerCfg):
+    """SFCoptRunnerCfg for the actuator and link length search, the actor and the critic reading actuatorRatioObs,
+    the actuator as the log of its values over CMAESCfg.reference_actuators, /ws/plans/copt_improvement.md 7.3."""
+
+    obs_groups: dict[str, list[str]] = {
+        "policy": ["policy", "morphologyObs", "actuatorRatioObs"],
+        "critic": ["critic", "actuatorRatioObs"],
+    }
+
+
+@configclass
+class SFCoptMorALALLRunnerCfg(SFCoptMorALRunnerCfg):
+    """SFCoptMorALRunnerCfg for the actuator and link length search, the actor and the critic reading
+    actuatorRatioObs, the actuator as the log of its values over CMAESCfg.reference_actuators, and the estimator
+    regressing the morphology alone. /ws/plans/copt_improvement.md 7.3."""
+
+    obs_groups: dict[str, list[str]] = {
+        "policy": ["policy", "actuatorRatioObs"],
+        "critic": ["critic", "actuatorRatioObs"],
+        "encoderIn": ["policy"],
+        "gtEncoderOut": ["morphologyObs"],
+    }
+
+
+@configclass
+class SFCoptAGLLRunnerCfg(SFCoptALLRunnerCfg):
+    """SFCoptALLRunnerCfg for the actuator, gain and link length search, the actor and the critic
+    also reading actuatorGainObs, each joint's stiffness and damping as the log of the searched gain scale."""
+
+    obs_groups: dict[str, list[str]] = {
+        "policy": ["policy", "morphologyObs", "actuatorRatioObs", "actuatorGainObs"],
+        "critic": ["critic", "actuatorRatioObs", "actuatorGainObs"],
+    }
+
+
+@configclass
+class SFCoptMorALAGLLRunnerCfg(SFCoptMorALALLRunnerCfg):
+    """SFCoptMorALALLRunnerCfg for the actuator, gain and link length search, the actor and the critic
+    also reading actuatorGainObs, each joint's stiffness and damping as the log of the searched gain scale. The estimator still regresses the morphology alone."""
+
+    obs_groups: dict[str, list[str]] = {
+        "policy": ["policy", "actuatorRatioObs", "actuatorGainObs"],
+        "critic": ["critic", "actuatorRatioObs", "actuatorGainObs"],
+        "encoderIn": ["policy"],
+        "gtEncoderOut": ["morphologyObs"],
+    }
+
+
+COPT_RUNNER_CFG_BY_DESIGN_SEARCH: dict[type, dict[str, type]] = {
+    SFCoptRunnerCfg: {
+        "leg_geometry": SFCoptRunnerCfg,
+        "actuator_leg_geometry": SFCoptALLRunnerCfg,
+        "actuator_gain_leg_geometry": SFCoptAGLLRunnerCfg,
+    },
+    SFCoptMorALRunnerCfg: {
+        "leg_geometry": SFCoptMorALRunnerCfg,
+        "actuator_leg_geometry": SFCoptMorALALLRunnerCfg,
+        "actuator_gain_leg_geometry": SFCoptMorALAGLLRunnerCfg,
+    },
+}
 
 
 @configclass

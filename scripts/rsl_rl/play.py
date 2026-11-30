@@ -56,12 +56,62 @@ parser.add_argument(
     "action mapping, which is a different experiment and not an evaluation of the run.",
 )
 parser.add_argument(
+    "--design_search",
+    type=str,
+    default=None,
+    help="The design search the COPT run trained under, leg_geometry, actuator_leg_geometry or "
+    "actuator_gain_leg_geometry. It selects the agent configuration, and so the observation groups, as "
+    "train.py --design_search does, and decides what of a replayed design applies, the geometry always, "
+    "the actuator picks where actuators were searched and the gains where gains were searched. Required "
+    "for the COPT and COPT-MORAL policy types, and a checkpoint whose networks do not fit raises.",
+)
+parser.add_argument(
     "--copt_best_design",
     action="store_true",
-    help="Replay the best/* design of the designs/cmaes_history.csv row whose iteration lies "
-    "nearest the checkpoint's, spawned in every environment, and dump under "
-    "best_design/model_<n>/ rather than beside the run. Off, the default, leaves the COPT "
-    "replay as it was, with no searched design applied.",
+    help="Replay the final design of a completed run, designs/optimised/final_design.csv, spawned in every "
+    "environment, and dump under best_design/model_<n>/ rather than beside the run.",
+)
+parser.add_argument(
+    "--copt_baseline_design",
+    action="store_true",
+    help="Replay the run's base design, designs/base_design.csv, spawned in every environment through the "
+    "same pathway as --copt_best_design, and dump under baseline_design/model_<n>/.",
+)
+parser.add_argument(
+    "--fixed_command",
+    type=float,
+    nargs=3,
+    default=None,
+    metavar=("VX", "VY", "WZ"),
+    help="Hold this velocity command for the whole replay, as record_command.py does, with heading "
+    "control, standing environments, resampling, curricula, interval events and the command "
+    "markers disabled. Off, the default, keeps the task's sampled commands.",
+)
+parser.add_argument(
+    "--camera_eye",
+    type=float,
+    nargs=3,
+    default=None,
+    metavar=("X", "Y", "Z"),
+    help="Camera position relative to environment 0's robot root, in the frame of its smoothed heading, "
+    "x forward and z up, so (1.6, 0, 0.3) films the robot from the front. Replaces the terrain tracking "
+    "camera. Off, the default, keeps the task's viewer and the terrain tracking camera.",
+)
+parser.add_argument(
+    "--camera_lookat",
+    type=float,
+    nargs=3,
+    default=(0.0, 0.0, -0.2),
+    metavar=("X", "Y", "Z"),
+    help="With --camera_eye, the point looked at, in the same heading frame.",
+)
+parser.add_argument(
+    "--video_resolution",
+    type=int,
+    nargs=2,
+    default=None,
+    metavar=("W", "H"),
+    help="Video resolution, e.g. 720 1280 for a vertical video. Off, the default, keeps the task's.",
 )
 
 # append RSL-RL cli arguments
@@ -91,7 +141,7 @@ import torch
 
 import isaaclab.utils.math as math_utils
 import pandas as pd
-from highest_terrain_camera_wrapper import HighestTerrainCameraWrapper
+from highest_terrain_camera_wrapper import HeadingCameraWrapper, HighestTerrainCameraWrapper
 from isaaclab.envs import (
     DirectMARLEnv,
     ManagerBasedRLEnv,
@@ -109,14 +159,22 @@ from isaaclab_tasks.utils import get_checkpoint_path, parse_env_cfg
 import environments  # noqa: F401
 from co_optimisation.algorithms import CoptPPO
 from co_optimisation.runners import CoptOnPolicyRunner
+from co_optimisation.config import CMAES_CFG_BY_DESIGN_SEARCH
 from co_optimisation.runners.usd_generator import (
     CMAES_PARAM_KEYS,
     DEFAULT_PARAM_RANGES,
+    GAIN_PARAM_KEYS,
     CMAESDesignGenerator,
     FixedDesignGenerator,
     RandomDesignGenerator,
 )
 from co_optimisation.utils.respawn import respawn_robots
+from environments.tasks.locomotion.agents.limx_rsl_rl_ppo_cfg import (
+    COPT_RUNNER_CFG_BY_DESIGN_SEARCH as _SF_COPT_RUNNERS,
+)
+from environments.tasks.locomotion.agents.quadruped_rsl_rl_ppo_cfg import (
+    COPT_RUNNER_CFG_BY_DESIGN_SEARCH as _QUADRUPED_COPT_RUNNERS,
+)
 from environments.utils.wrappers.rsl_rl import (
     RslRlPpoAlgorithmMlpCfg,
     export_mlp_as_onnx,
@@ -268,53 +326,124 @@ def _select_robot_profile(asset):
     )
 
 
+# The agent configuration of each design search, keyed by the class a co-optimisation task registers, as
+# scripts/rsl_rl/train.py selects it.
+COPT_RUNNER_CFG_BY_DESIGN_SEARCH = {**_SF_COPT_RUNNERS, **_QUADRUPED_COPT_RUNNERS}
+_FAMILY_BY_TASK = {"Isaac-Limx-SF-Copt": "biped", "Isaac-Quadruped-Copt": "quadruped"}
+
+
+def _copt_family(task: str) -> str:
+    family = next((fam for key, fam in _FAMILY_BY_TASK.items() if key in task), None)
+    if family is None:
+        raise ValueError(f"Task {task!r} maps to no design generator family. Known keys: {sorted(_FAMILY_BY_TASK)}.")
+    return family
+
+
+def _copt_design_search(log_dir: str, family: str) -> str:
+    """--design_search, checked against the family's searches and against the run's own params/cmaes.yaml."""
+    design_search = args_cli.design_search
+    known = sorted(CMAES_CFG_BY_DESIGN_SEARCH[family])
+    if design_search not in known:
+        raise ValueError(f"--design_search {design_search!r} is none of the {family}'s searches {known}")
+    run_cfg = experiment_params.load_params(log_dir, "cmaes") or {}
+    if run_cfg.get("design_search") not in (None, design_search):
+        raise ValueError(f"--design_search {design_search!r} differs from the run's {run_cfg['design_search']!r}")
+    return design_search
+
+
+def _copt_agent_cfg(agent_cfg, design_search: str):
+    """The agent configuration of *design_search*, whose observation groups size the networks, the command line
+    applied to it again. A registered class the table does not name is kept."""
+    variants = COPT_RUNNER_CFG_BY_DESIGN_SEARCH.get(type(agent_cfg))
+    if variants is None:
+        return agent_cfg
+    if design_search not in variants:
+        raise ValueError(f"{type(agent_cfg).__name__} has no agent configuration for design search "
+                         f"{design_search!r}, known {sorted(variants)}")
+    return cli_args.update_rsl_rl_cfg(variants[design_search](), args_cli)
+
+
+def _searched_design(record: dict, design_search: str) -> tuple[dict[str, float], dict[str, str] | None]:
+    """The part of a design record that *design_search* optimised. The geometry always applies, the actuator
+    picks only where actuators were searched and the gain scales only where gains were searched, every other
+    property of the robot remaining as the environment configures it."""
+    parameters = {k: v for k, v in record["parameters"].items()
+                  if k not in GAIN_PARAM_KEYS or "gain" in design_search}
+    picks = (record.get("picks") or None) if "actuator" in design_search else None
+    return parameters, picks
+
+
 def _best_design(log_dir: str, resume_path: str) -> tuple[dict[str, float], dict]:
-    """The best/* design of the cmaes_history.csv row whose iteration lies nearest the checkpoint's.
+    """The final design of a completed run, designs/optimised/final_design.csv, the fine-tuned distribution
+    mean that log_optimised_designs records when the search terminates.
 
     Args:
-        log_dir: The run directory, holding designs/cmaes_history.csv.
+        log_dir: The run directory, holding designs/optimised/final_design.csv.
         resume_path: The checkpoint, whose basename model_<n>.pt gives the iteration.
 
     Returns:
-        The searched parameters, and a record naming the row they were taken from.
+        The searched parameters, and a record carrying them with the actuator picks.
     """
     match = re.search(r"model_(\d+)\.pt$", os.path.basename(resume_path))
     if match is None:
         raise ValueError(f"cannot read an iteration from the checkpoint name {resume_path!r}")
     target = int(match.group(1))
-    # A checkpoint of the fine-tune replays the final design, the fine-tuned distribution mean that
-    # log_optimised_designs records. A checkpoint at or before the termination never trained on it.
     final = os.path.join(log_dir, "designs", "optimised", "final_design.csv")
-    if os.path.exists(final):
-        row = pd.read_csv(final).iloc[0]
-        if bool(row.get("fine_tuned", False)) and target > int(row["finetune_start_iteration"]):
-            parameters = {k: float(row[k]) for k in CMAES_PARAM_KEYS if k in row.index}
-            return parameters, {
-                "checkpoint_iteration": target,
-                "history_iteration": int(row["termination_iteration"]),
-                "generation": int(row["termination_generation"]),
-                "source": "designs/optimised/final_design.csv, the fine-tuned distribution mean",
-                "parameters": parameters,
-            }
-    path = os.path.join(log_dir, "designs", "cmaes_history.csv")
-    if not os.path.exists(path):
-        raise FileNotFoundError(f"no CMA-ES history at {path}")
-    history = pd.read_csv(path)
-    # The numeric columns alone, the actuator names of best/<group>_actuator being text.
-    columns = [c for c in history.columns if c.startswith("best/") and pd.api.types.is_numeric_dtype(history[c])]
-    if history.empty or not columns:
-        raise ValueError(f"{path} carries no best/ columns")
-    # idxmin takes the first minimum and the history is appended in iteration order, so a
-    # checkpoint equidistant from two generations takes the earlier.
-    row = history.loc[(history["iteration"] - target).abs().idxmin()]
-    parameters = {c[len("best/"):]: float(row[c]) for c in columns}
-    record = {
+    if not os.path.exists(final):
+        raise FileNotFoundError(f"no final design at {final}, the run has not completed its optimisation")
+    row = pd.read_csv(final).iloc[0]
+    # A checkpoint at or before the start of the fine-tune never trained on the final design.
+    if not (bool(row.get("fine_tuned", False)) and target > int(row["finetune_start_iteration"])):
+        print(f"[WARNING] Checkpoint iteration {target} precedes the fine-tune on the final design, "
+              f"which starts after iteration {int(row['finetune_start_iteration'])}")
+    parameters = {k: float(row[k]) for k in CMAES_PARAM_KEYS if k in row.index}
+    return parameters, {
         "checkpoint_iteration": target,
-        "history_iteration": int(row["iteration"]),
-        "generation": int(row["generation"]),
+        "history_iteration": int(row["termination_iteration"]),
+        "generation": int(row["termination_generation"]),
+        "source": "designs/optimised/final_design.csv, the fine-tuned distribution mean",
         "parameters": parameters,
+        "picks": _actuator_picks(row),
     }
-    return parameters, record
+
+
+def _actuator_picks(row: pd.Series, prefix: str = "") -> dict[str, str]:
+    """The catalogue name of the actuator of every joint group, from the <prefix><group>_actuator columns.
+
+    Empty for a run that searched no actuators, whose records carry no such text column.
+    """
+    picks = {}
+    for column in row.index:
+        name = column[len(prefix):] if column.startswith(prefix) else None
+        if name and name.endswith("_actuator") and isinstance(row[column], str):
+            picks[name[: -len("_actuator")]] = row[column]
+    return picks
+
+
+def _baseline_design(log_dir: str, resume_path: str) -> tuple[dict[str, float], dict]:
+    """The run's base design, designs/base_design.csv, in the form _best_design returns.
+
+    Args:
+        log_dir: The run directory, holding designs/base_design.csv.
+        resume_path: The checkpoint, whose basename model_<n>.pt gives the iteration.
+
+    Returns:
+        The design parameters, and a record carrying them with the actuator picks.
+    """
+    match = re.search(r"model_(\d+)\.pt$", os.path.basename(resume_path))
+    if match is None:
+        raise ValueError(f"cannot read an iteration from the checkpoint name {resume_path!r}")
+    path = os.path.join(log_dir, "designs", "base_design.csv")
+    if not os.path.exists(path):
+        raise FileNotFoundError(f"no base design at {path}")
+    row = pd.read_csv(path).iloc[0]
+    parameters = {k: float(row[k]) for k in CMAES_PARAM_KEYS if k in row.index}
+    return parameters, {
+        "checkpoint_iteration": int(match.group(1)),
+        "source": "designs/base_design.csv, the run's base design",
+        "parameters": parameters,
+        "picks": _actuator_picks(row),
+    }
 
 
 class DataLogger:
@@ -346,6 +475,11 @@ class DataLogger:
             "commanded_angular_velocity": [],
             "gait_command": [],
             "latent_space_output": [],
+            # The policy's own quantities, computed from the observation each action was taken on.
+            "policy_actions": [],
+            "policy_value": [],
+            "estimator_output": [],
+            "estimator_target": [],
             "feet_contact_forces": [],
             "feet_velocities": [],
             "feet_quaternions": [],
@@ -369,6 +503,8 @@ class DataLogger:
         self.reward_weights = {}
         self._envelope = None
         self._action_slots = None
+        # The observation groups the network reads, logged as obs_<group>, resolved on the first step.
+        self._obs_groups = None
 
     def log_link_properties(self, usd_path: Union[list, str]):
         """Log the mass and size of each link from the USD file.
@@ -430,12 +566,33 @@ class DataLogger:
         else:
             print(f"[WARNING] No links with RigidBodyAPI found in USD: {usd_path}")
 
-    def log(self, env: ManagerBasedRLEnv, asset_cfg: SceneEntityCfg):
-        """Log data from the environment.
+    def log(
+        self,
+        env: ManagerBasedRLEnv,
+        asset_cfg: SceneEntityCfg,
+        actor_critic=None,
+        obs=None,
+        actions: torch.Tensor | None = None,
+        value: torch.Tensor | None = None,
+        estimator_output: torch.Tensor | None = None,
+        latent: torch.Tensor | None = None,
+        rewards: torch.Tensor | None = None,
+    ):
+        """Log one step, the environment's state after it and the policy's quantities that produced it.
         Args:
             env: The simulation environment.
             asset_cfg: The configuration for the robot asset.
+            actor_critic: The policy module, whose observation groups and estimator target are read.
+            obs: The observation the actions were computed from, before the step replaced it.
+            actions: The policy's actions for the step.
+            value: The critic's value of obs.
+            estimator_output: The estimator's output for obs, where the policy has an estimator.
+            latent: The latent of a HIMPPO policy.
+            rewards: The total reward the step returned.
         """
+        self._log_policy(actor_critic, obs, actions, value, estimator_output, latent)
+        if rewards is not None:
+            self.log_reward(rewards, env)
         asset = env.scene[asset_cfg.name]
 
         self.data["joint_velocities"].append(asset.data.joint_vel.cpu().numpy())
@@ -597,6 +754,29 @@ class DataLogger:
             self.data["episode_time_outs"].append(
                 termination_manager.time_outs.cpu().numpy()
             )
+
+    def _log_policy(self, actor_critic, obs, actions, value, estimator_output, latent) -> None:
+        """The policy's actions, value, estimator output and target and observation groups for one step.
+
+        Every observation group the networks read is stored as obs_<group>, except the critic group, ten
+        frames of the full privileged state, left out for its size.
+        """
+        for key, tensor in (("policy_actions", actions), ("policy_value", value),
+                            ("estimator_output", estimator_output), ("latent_space_output", latent)):
+            if tensor is not None:
+                self.data[key].append(tensor.cpu().numpy())
+        if obs is None or actor_critic is None:
+            return
+        if hasattr(actor_critic, "get_estimator_target"):
+            self.data["estimator_target"].append(actor_critic.get_estimator_target(obs).cpu().numpy())
+        # The groups depend on the network loaded, so their keys are created once, on the first step.
+        if self._obs_groups is None:
+            groups = {g for names in getattr(actor_critic, "obs_groups", {}).values() for g in names}
+            self._obs_groups = sorted(groups & set(obs.keys()) - {"critic"})
+            for group in self._obs_groups:
+                self.data[f"obs_{group}"] = []
+        for group in self._obs_groups:
+            self.data[f"obs_{group}"].append(obs[group].cpu().numpy())
 
     @staticmethod
     def _to_base_frame(vectors: torch.Tensor, yaw_quat: torch.Tensor) -> torch.Tensor:
@@ -964,9 +1144,6 @@ class DataLogger:
                     self.data_reward[term_name] = []
                 self.data_reward[term_name].append(step_reward[:, term_idx].cpu().numpy())
 
-    def log_latent(self, latent):
-        self.data["latent_space_output"].append(latent.cpu().numpy())
-
     def plot(self):
         data = {}
         for key, item in self.data.items():
@@ -1023,22 +1200,14 @@ def main():
         resume_path = args_cli.checkpoint_path
     log_dir = os.path.dirname(resume_path)
 
-    # The configuration the policy was TRAINED under, taken from the artefact rather than
-    # from the tree. Without this the replay applies whatever reward set the tree holds
-    # today, which is how a policy comes to be evaluated against terms it never saw and
-    # its budget read as though it had. Unconditional, since no evaluation wants the
-    # tree's configuration in preference to the run's. Failure is reported and tolerated,
-    # the replay falling back to the tree, since a checkpoint whose parameters were never
-    # dumped must remain playable.
+    # The timing, actuator gains and action transform the policy was TRAINED under, taken from the
+    # artefact rather than from the tree. The terrain and the rewards are the environment
+    # configuration's, as the task registers them. Failure is reported and tolerated, the replay
+    # falling back to the tree, since a checkpoint whose parameters were never dumped must remain playable.
     env_params = experiment_params.load_params(log_dir)
     if env_params is None:
         print(f"[WARNING] No params/env.yaml under {log_dir}, using the working tree.")
     else:
-        report = experiment_params.apply_reward_cfg(env_cfg, env_params)
-        print(f"[INFO] Rewards from run params, {len(report['applied'])} applied, "
-              f"{len(report['added'])} added, {len(report['removed'])} removed.")
-        for name, reason in report["failed"].items():
-            print(f"[WARNING] Reward term '{name}' could not be imported, {reason}")
         for key in ("decimation", "episode_length_s"):
             if env_params.get(key) is not None:
                 setattr(env_cfg, key, env_params[key])
@@ -1102,16 +1271,56 @@ def main():
                     print(f"[WARNING] Action '{term}' {field} differs, tree {tree} "
                           f"against run {run}, NOT changed")
 
-    design_parameters, design_record = None, None
+    # The fixed command of record_command.py, every mechanism that would rewrite or perturb it off.
+    if args_cli.fixed_command is not None:
+        vx, vy, wz = args_cli.fixed_command
+        cmd = env_cfg.commands.base_velocity
+        cmd.heading_command = False
+        cmd.rel_standing_envs = 0.0
+        cmd.rel_heading_envs = 0.0
+        cmd.resampling_time_range = (1.0e6, 1.0e6)
+        cmd.ranges.lin_vel_x = (vx, vx)
+        cmd.ranges.lin_vel_y = (vy, vy)
+        cmd.ranges.ang_vel_z = (wz, wz)
+        cmd.debug_vis = False
+        for name in list(vars(env_cfg.curriculum)):
+            setattr(env_cfg.curriculum, name, None)
+        for name, term in list(vars(env_cfg.events).items()):
+            if getattr(term, "mode", None) == "interval":
+                setattr(env_cfg.events, name, None)
+        print(f"[INFO] Command held at vx {vx:+.2f} vy {vy:+.2f} wz {wz:+.2f}")
+    if args_cli.video_resolution is not None:
+        env_cfg.viewer.resolution = tuple(args_cli.video_resolution)
+
+    design_search, design_parameters, design_record, design_picks = None, None, None, None
     dump_dir = log_dir
-    if args_cli.copt_best_design:
-        if args_cli.policy_type not in ("COPT", "COPT-MORAL"):
-            raise ValueError("--copt_best_design applies only to the COPT and COPT-MORAL policy types")
-        design_parameters, design_record = _best_design(log_dir, resume_path)
-        dump_dir = os.path.join(log_dir, "best_design", f"model_{design_record['checkpoint_iteration']}")
-        print(f"[INFO] Best design of generation {design_record['generation']}, history iteration "
-              f"{design_record['history_iteration']}, for checkpoint iteration "
-              f"{design_record['checkpoint_iteration']}: {design_parameters}")
+    copt = args_cli.policy_type in ("COPT", "COPT-MORAL")
+    if args_cli.copt_best_design and args_cli.copt_baseline_design:
+        raise ValueError("--copt_best_design and --copt_baseline_design are exclusive")
+    if not copt and (args_cli.copt_best_design or args_cli.copt_baseline_design or args_cli.design_search):
+        raise ValueError("--design_search, --copt_best_design and --copt_baseline_design apply only to the COPT "
+                         "and COPT-MORAL policy types")
+    if copt:
+        family = _copt_family(args_cli.task)
+        design_search = _copt_design_search(log_dir, family)
+        # The design search's agent configuration, whose observation groups size the networks.
+        agent_cfg = _copt_agent_cfg(agent_cfg, design_search)
+        env_cfg.seed = agent_cfg.seed
+        if args_cli.copt_best_design:
+            _, design_record = _best_design(log_dir, resume_path)
+            dump_dir = os.path.join(log_dir, "best_design", f"model_{design_record['checkpoint_iteration']}")
+            print(f"[INFO] Final design of generation {design_record['generation']}, for checkpoint iteration "
+                  f"{design_record['checkpoint_iteration']}")
+        elif args_cli.copt_baseline_design:
+            _, design_record = _baseline_design(log_dir, resume_path)
+            dump_dir = os.path.join(log_dir, "baseline_design", f"model_{design_record['checkpoint_iteration']}")
+            print(f"[INFO] Base design for checkpoint iteration {design_record['checkpoint_iteration']}")
+        if design_record is not None:
+            design_parameters, design_picks = _searched_design(design_record, design_search)
+            design_record.update(design_search=design_search, parameters_applied=design_parameters,
+                                 picks_applied=dict(design_picks or {}))
+            print(f"[INFO] Design search {design_search}, parameters applied {design_parameters}, "
+                  f"actuator picks applied {design_picks}")
 
     # instantiate data logger
     data_logger = DataLogger(dump_dir, args_cli.num_envs, agent_cfg.seed)
@@ -1131,7 +1340,10 @@ def main():
         env = multi_agent_to_single_agent(env)
 
     if args_cli.video:
-        env = HighestTerrainCameraWrapper(env)
+        if args_cli.camera_eye is not None:
+            env = HeadingCameraWrapper(env, args_cli.camera_eye, args_cli.camera_lookat)
+        else:
+            env = HighestTerrainCameraWrapper(env)
         video_kwargs = {
             "video_folder": os.path.join(
                 dump_dir, "videos", "play", f"{agent_cfg.seed}"
@@ -1163,11 +1375,12 @@ def main():
         )
     elif args_cli.policy_type in ("COPT", "COPT-MORAL"):
 
-        _family = "quadruped" if "Isaac-Quadruped-Copt" in args_cli.task else "biped"
+        _family = family
         if design_parameters is not None:
             _num_individuals = 1
             design_generator = FixedDesignGenerator(
                 design_parameters,
+                picks=design_picks,
                 family=_family,
                 output_dir=os.path.join(dump_dir, "copt_usds"),
             )
@@ -1177,9 +1390,12 @@ def main():
             if run_copt.get("shank_foot_gap") is not None:
                 design_generator.builder_kwargs = {"shank_foot_gap": run_copt["shank_foot_gap"]}
         else:
-            _num_individuals = 256
+            # At most one design per environment, the runner's evaluation giving each design
+            # num_envs // num_individuals environments, which a larger population makes zero.
+            _num_individuals = min(256, env.num_envs)
             param_ranges = {}
-            params = ["thigh_length_scale", "shank_length_scale"]
+            # The four geometry keys, which the search carries only because they are named here.
+            params = ["thigh_length_scale", "shank_length_scale", "thigh_bend_offset", "knee_bend_offset"]
             for param in params:
                 param_ranges[param] = DEFAULT_PARAM_RANGES[param]
             design_generator = CMAESDesignGenerator(
@@ -1211,7 +1427,13 @@ def main():
         ppo_runner = OnPolicyRunner(
             env, agent_cfg.to_dict(), log_dir=None, device=agent_cfg.device
         )
-    ppo_runner.load(resume_path)
+    try:
+        ppo_runner.load(resume_path)
+    except RuntimeError as error:
+        if design_search is None:
+            raise
+        raise ValueError(f"The checkpoint {resume_path} does not fit the networks of design search "
+                         f"{design_search!r}, whose observation groups are {agent_cfg.obs_groups}") from error
     if design_parameters is not None:
         # Only learn() spawns a population, so the replay applies the design through the
         # runner's own generation zero pathway, respawn, nominal pose and reset, then the
@@ -1241,23 +1463,33 @@ def main():
     obs = env.get_observations()
 
     # simulate environment
+    actor_critic = ppo_runner.alg.policy
     i = 0
     while simulation_app.is_running():
         # run everything in inference mode
-        actions = None
-        latent = None
         with torch.inference_mode():
-            if args_cli.policy_type == "HIMPPO":
-                actions, latent = policy(obs)
-            else:
-                actions = policy(obs)
+            # One pass of the actor, with the estimator where the policy has one, and one of the critic,
+            # on the observation the action is computed from. HIMPPO returns its latent beside the
+            # action and the COPT policies their estimator output, None without an estimator.
+            output = policy(obs)
+            actions, extra = output if isinstance(output, tuple) else (output, None)
+            value = actor_critic.evaluate(obs)
+            step_obs = obs
             # env stepping
             obs, rewards, dones, infos = env.step(actions)
             # log data
-            data_logger.log(env.unwrapped, SceneEntityCfg("robot"))
-            data_logger.log_reward(rewards, env.unwrapped)
-            if args_cli.policy_type == "HIMPPO":
-                data_logger.log_latent(latent)
+            himppo = args_cli.policy_type == "HIMPPO"
+            data_logger.log(
+                env.unwrapped,
+                SceneEntityCfg("robot"),
+                actor_critic=actor_critic,
+                obs=step_obs,
+                actions=actions,
+                value=value,
+                estimator_output=None if himppo else extra,
+                latent=extra if himppo else None,
+                rewards=rewards,
+            )
             i += 1
             if i > args_cli.video_length:
                 break
