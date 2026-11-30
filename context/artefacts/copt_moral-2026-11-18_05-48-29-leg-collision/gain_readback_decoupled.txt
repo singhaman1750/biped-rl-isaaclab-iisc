@@ -1,0 +1,9 @@
+Gains read back from the actuators after apply_actuator_params, 100 designs of design_parameters_1199.csv rebuilt on the decoupled tree
+abad_stiffness {'baseline': 55.0, 'written_min': 55.0, 'written_max': 55.0, 'max_error_vs_population': 0.0, 'max_error_vs_baseline': 0.0}
+abad_damping {'baseline': 13.5, 'written_min': 13.5, 'written_max': 13.5, 'max_error_vs_population': 0.0, 'max_error_vs_baseline': 0.0}
+hip_stiffness {'baseline': 80.0, 'written_min': 80.0, 'written_max': 80.0, 'max_error_vs_population': 0.0, 'max_error_vs_baseline': 0.0}
+hip_damping {'baseline': 13.0, 'written_min': 13.0, 'written_max': 13.0, 'max_error_vs_population': 0.0, 'max_error_vs_baseline': 0.0}
+knee_stiffness {'baseline': 60.0, 'written_min': 60.0, 'written_max': 60.0, 'max_error_vs_population': 0.0, 'max_error_vs_baseline': 0.0}
+knee_damping {'baseline': 4.0, 'written_min': 4.0, 'written_max': 4.0, 'max_error_vs_population': 0.0, 'max_error_vs_baseline': 0.0}
+ankle_stiffness {'baseline': 10.0, 'written_min': 10.0, 'written_max': 10.0, 'max_error_vs_population': 0.0, 'max_error_vs_baseline': 0.0}
+ankle_damping {'baseline': 0.5, 'written_min': 0.5, 'written_max': 0.5, 'max_error_vs_population': 0.0, 'max_error_vs_baseline': 0.0}
