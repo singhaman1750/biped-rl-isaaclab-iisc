@@ -127,6 +127,28 @@ class PFQuadrupedCoptMorALALLPPORunnerCfg(PFQuadrupedCoptMorALPPORunnerCfg):
         "critic": ["critic", "actuatorRatioObs"],
         "encoderIn": ["policy"],
         "gtEncoderOut": ["morphologyObs"],
+    }
+
+
+@configclass
+class PFQuadrupedCoptAGLLPPORunnerCfg(PFQuadrupedCoptALLPPORunnerCfg):
+    """PFQuadrupedCoptALLPPORunnerCfg for the actuator, gain and link length search, the actor and the critic
+    also reading actuatorGainObs, each joint's stiffness and damping as the log of the searched gain scale."""
+
+    obs_groups: dict[str, list[str]] = {
+        "policy": ["policy", "morphologyObs", "actuatorRatioObs", "actuatorGainObs"],
+        "critic": ["critic", "actuatorRatioObs", "actuatorGainObs"],
+    }
+
+
+@configclass
+class PFQuadrupedCoptMorALAGLLPPORunnerCfg(PFQuadrupedCoptMorALALLPPORunnerCfg):
+    """PFQuadrupedCoptMorALALLPPORunnerCfg for the actuator, gain and link length search, the actor and the critic
+    also reading actuatorGainObs, each joint's stiffness and damping as the log of the searched gain scale. The estimator still regresses the morphology alone."""
+
+    obs_groups: dict[str, list[str]] = {
+        "policy": ["policy", "actuatorRatioObs", "actuatorGainObs"],
+        "critic": ["critic", "actuatorRatioObs", "actuatorGainObs"],
         "encoderIn": ["policy"],
         "gtEncoderOut": ["morphologyObs"],
     }
@@ -138,9 +160,11 @@ COPT_RUNNER_CFG_BY_DESIGN_SEARCH: dict[type, dict[str, type]] = {
     PFQuadrupedCoptPPORunnerCfg: {
         "leg_geometry": PFQuadrupedCoptPPORunnerCfg,
         "actuator_leg_geometry": PFQuadrupedCoptALLPPORunnerCfg,
+        "actuator_gain_leg_geometry": PFQuadrupedCoptAGLLPPORunnerCfg,
     },
     PFQuadrupedCoptMorALPPORunnerCfg: {
         "leg_geometry": PFQuadrupedCoptMorALPPORunnerCfg,
         "actuator_leg_geometry": PFQuadrupedCoptMorALALLPPORunnerCfg,
+        "actuator_gain_leg_geometry": PFQuadrupedCoptMorALAGLLPPORunnerCfg,
     },
 }

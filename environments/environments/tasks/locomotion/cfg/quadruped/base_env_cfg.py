@@ -512,6 +512,23 @@ class CoptObservationsCfg:
                 term.params = {**term.params, "log_reference": True}
 
     @configclass
+    class ActuatorGainCfg(ObsGroup):
+        """The servo gains of every joint as the natural log of the live gain over the baseline specification's,
+        the log of the searched gain scale, 0 where the run searches none. Read through obs_groups by the actuator,
+        gain and link length search's agent configurations. robot_joint_stiffness and robot_joint_damping read
+        default_joint_stiffness, which Isaac Lab copies once at initialisation for an explicit actuator and which
+        therefore follows no searched or randomised gain."""
+
+        actuator_stiffness = ObsTerm(
+            func=mdp.robot_actuator_property, params={"attr": "stiffness", "log_reference": True}
+        )
+        actuator_damping = ObsTerm(func=mdp.robot_actuator_property, params={"attr": "damping", "log_reference": True})
+
+        def __post_init__(self):
+            self.enable_corruption = False
+            self.concatenate_terms = True
+
+    @configclass
     class PrivilegedDynamicsCfg(ObsGroup):
         """The dynamic state whose only reader is now being the estimator target named by obs_groups["gtEncoderOut"]."""
 
@@ -710,6 +727,7 @@ class CoptObservationsCfg:
     morphologyObs: MorphologyCfg = MorphologyCfg()
     actuatorObs: ActuatorCfg = ActuatorCfg()
     actuatorRatioObs: ActuatorRatioCfg = ActuatorRatioCfg()
+    actuatorGainObs: ActuatorGainCfg = ActuatorGainCfg()
     privilegedDynamicsObs: PrivilegedDynamicsCfg = PrivilegedDynamicsCfg()
     # historyObs: HistoryObsCfg = HistoryObsCfg()
 

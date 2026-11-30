@@ -66,7 +66,7 @@ parser.add_argument(
     "--design_search",
     type=str,
     default=None,
-    help="The co-optimisation type, leg_geometry or actuator_leg_geometry, which selects the family's CMAESCfg "
+    help="The co-optimisation type, leg_geometry, actuator_leg_geometry or actuator_gain_leg_geometry, which selects the family's CMAESCfg "
     "(co_optimisation.config.CMAES_CFG_BY_DESIGN_SEARCH) and the agent configuration "
     "(COPT_RUNNER_CFG_BY_DESIGN_SEARCH of the agents modules). None takes DEFAULT_DESIGN_SEARCH on a fresh run and "
     "the run's own on --resume, which refuses a different one.",
@@ -348,11 +348,13 @@ def main():
         generator_cls = {
             "leg_geometry": GrowingDesignDistCMAESDesignGenerator,
             "actuator_leg_geometry": CatCMAESDesignGenerator,
+            # The same generator, the gain scales being continuous keys of param_ranges like the geometry's.
+            "actuator_gain_leg_geometry": CatCMAESDesignGenerator,
             "actuator": CatCMAESDesignGenerator,
         }.get(cmaes_cfg.design_search)
         if generator_cls is None:
             raise ValueError(f"design_search {cmaes_cfg.design_search!r} is none of 'leg_geometry', "
-                             "'actuator_leg_geometry' and 'actuator'")
+                             "'actuator_leg_geometry', 'actuator_gain_leg_geometry' and 'actuator'")
         # The actuator search tunes the picks and their gains on the baseline's geometry, so its ranges
         # must name gain scales and nothing else.
         if cmaes_cfg.design_search == "actuator":

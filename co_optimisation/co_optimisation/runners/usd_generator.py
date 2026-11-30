@@ -955,6 +955,9 @@ class DesignGeneratorBase(ABC):
                 field = SPEC_PARAM_FIELDS[name]
                 if name in (parameters or {}) and field.startswith(f"{group}_") and hasattr(spec, field):
                     params[field.removeprefix(f"{group}_")] = getattr(spec, field)
+                    # The baseline's gain as "reference_<gain>", so that actuatorGainObs reads the log of the
+                    # searched scale. A run naming no gain scale writes no such key, as before.
+                    params[REFERENCE_PREFIX + field.removeprefix(f"{group}_")] = getattr(self.baseline, field)
             out[group] = {k: float(v) for k, v in params.items()}
         return out
 

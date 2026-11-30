@@ -379,6 +379,23 @@ class ObservationsCfg:
                 term.params = {**term.params, "log_reference": True}
 
     @configclass
+    class ActuatorGainCfg(ObsGroup):
+        """The servo gains of every joint as the natural log of the live gain over the baseline specification's,
+        the log of the searched gain scale, 0 where the run searches none. Read through obs_groups by the actuator,
+        gain and link length search's agent configurations. robot_joint_stiffness and robot_joint_damping read
+        default_joint_stiffness, which Isaac Lab copies once at initialisation for an explicit actuator and which
+        therefore follows no searched or randomised gain."""
+
+        actuator_stiffness = ObsTerm(
+            func=mdp.robot_actuator_property, params={"attr": "stiffness", "log_reference": True}
+        )
+        actuator_damping = ObsTerm(func=mdp.robot_actuator_property, params={"attr": "damping", "log_reference": True})
+
+        def __post_init__(self):
+            self.enable_corruption = False
+            self.concatenate_terms = True
+
+    @configclass
     class PrivilegedDynamicsCfg(ObsGroup):
         """The dynamic state, formerly predictedPrivilegedObs."""
 
@@ -470,6 +487,7 @@ class ObservationsCfg:
     morphologyObs: MorphologyCfg | None = None
     actuatorObs: ActuatorCfg | None = None
     actuatorRatioObs: ActuatorRatioCfg | None = None
+    actuatorGainObs: ActuatorGainCfg | None = None
     privilegedDynamicsObs: PrivilegedDynamicsCfg | None = None
     historyObs: HistoryObsCfg | None = None
     estimatorGT: EstimatorGTCfg | None = None
@@ -1489,6 +1507,7 @@ class SFCoptEnvCfg(ManagerBasedRLEnvCfg):
         self.observations.morphologyObs = ObservationsCfg.MorphologyCfg()
         self.observations.actuatorObs = ObservationsCfg.ActuatorCfg()
         self.observations.actuatorRatioObs = ObservationsCfg.ActuatorRatioCfg()
+        self.observations.actuatorGainObs = ObservationsCfg.ActuatorGainCfg()
         self.observations.privilegedDynamicsObs = ObservationsCfg.PrivilegedDynamicsCfg()
         self.observations.historyObs = ObservationsCfg.HistoryObsCfg()
         self.observations.estimatorGT = ObservationsCfg.EstimatorGTCfg()

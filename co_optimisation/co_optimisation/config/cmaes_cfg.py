@@ -22,14 +22,23 @@ class CMAESCfg:
     """
 
     design_search: str = "leg_geometry"
-    """The co-optimisation type, one of three. "leg_geometry" searches the link length scales and the
-    nominal pose offsets, by CMA-ES after a random phase whose prior widens from the donor to the full
-    box. "actuator_leg_geometry" searches the same together with the actuator of every joint group, by
-    CatCMAwM. "actuator" searches the actuator of every joint group together with the gain scales
-    param_ranges names, by CatCMAwM on the baseline's link lengths and pose, and requires param_ranges
-    to name gain scales alone, at least one, which train.py checks. Each family's class of a design search is
-    chosen by scripts/rsl_rl/train.py --design_search through CMAES_CFG_BY_DESIGN_SEARCH, the classes forming
-    the chains of /ws/plans/quadruped_copt_improvement2.md section 6.2."""
+    """The co-optimisation type, one of four.
+
+    "leg_geometry" searches the link length scales and the nominal pose offsets, by CMA-ES after a
+    random phase whose prior widens from the donor to the full box.
+
+    "actuator_leg_geometry" searches the link lengths and joint offsets together with the actuator of
+    every joint group, by CatCMAwM.
+
+    "actuator_gain_leg_geometry" searches the link lengths, joint offsets and the actuator selections and
+    the stiffness and damping scale of every joint group, by the same CatCMAwM.
+
+    "actuator" searches the actuator of every joint group together with the gain scales param_ranges names,
+    by CatCMAwM on the baseline's link lengths and pose, and requires param_ranges to name gain scales alone,
+    at least one, which train.py checks.
+
+    Each family's class of a design search is
+    chosen by scripts/rsl_rl/train.py --design_search through CMAES_CFG_BY_DESIGN_SEARCH"""
 
     num_individuals: int = 80
     """Designs per generation, which must divide the scene's num_envs."""
@@ -211,6 +220,30 @@ class BipedALLCMAESCfg(BipedLLCMAESCfg):
     ea_late_start: int = 7500
 
 
+# The servo gain scales of the actuator, gain and link length searches, multiplying the baseline specification's
+# <group>_stiffness and <group>_damping, DesignSpec's own fields and not the picked actuator's. The explicit servo's
+# stable region is closed downward, so a lower scale cannot destabilise a stable design while a higher one can, and
+# the biped's baseline abduction damping already lies outside it at many poses by the linear model of
+# tron1-rl-isaaclab-cozum/plans/w_eta_optimisation.md section 3.6, hence the narrower upper bound on damping.
+_GAIN_SCALE_RANGES: dict = {
+    f"{group}_{gain}_scale": ("scale", bounds)
+    for group in ("abad", "hip", "knee", "ankle")
+    for gain, bounds in (("stiffness", (0.5, 1.5)), ("damping", (0.5, 1.25)))
+}
+
+
+@configclass
+class BipedAGLLCMAESCfg(BipedALLCMAESCfg):
+    """BipedALLCMAESCfg with the stiffness and damping scale of every joint group searched beside the actuator picks
+    and the link lengths, by the same CatCMAwM continuous block. The scales reach the actuators through
+    _actuator_params and apply_actuator_params and need no other change, co_optimisation/runners/usd_generator.py
+    GAIN_PARAM_KEYS. ActuatorAdequacyFilter still scores the environment's stiffness, not the searched one.
+    """
+
+    param_ranges: dict = {**BipedALLCMAESCfg().param_ranges, **_GAIN_SCALE_RANGES}
+    design_search: str = "actuator_gain_leg_geometry"
+
+
 @configclass
 class QuadrupedLLCMAESCfg(CMAESCfg):
     """The quadruped's link length search, tasks Isaac-Quadruped-Copt-*. Tolerances of
@@ -262,15 +295,32 @@ class QuadrupedALLCMAESCfg(QuadrupedLLCMAESCfg):
     reference_actuators: dict = {"abad": "A1-ABAD", "hip": "A1-HIP", "knee": "A1-KNEE"}
 
 
+@configclass
+class QuadrupedAGLLCMAESCfg(QuadrupedALLCMAESCfg):
+    """QuadrupedALLCMAESCfg with the stiffness and damping scale of each of its three joint groups searched, as
+    BipedAGLLCMAESCfg. The ankle scales are left out, the quadruped having no ankle, which the generator would
+    refuse. ActuatorAdequacyFilter's sag test, max_sag_rad, divides by the environment's stiffness and so
+    underestimates the sag of a design whose stiffness scale is below 1, a defect left standing.
+    """
+
+    param_ranges: dict = {
+        **QuadrupedALLCMAESCfg().param_ranges,
+        **{k: v for k, v in _GAIN_SCALE_RANGES.items() if not k.startswith("ankle_")},
+    }
+    design_search: str = "actuator_gain_leg_geometry"
+
+
 # The configuration of every design search of each family, as scripts/rsl_rl/train.py selects it by --design_search.
 CMAES_CFG_BY_DESIGN_SEARCH: dict[str, dict[str, type[CMAESCfg]]] = {
     "biped": {
         "leg_geometry": BipedLLCMAESCfg,
         "actuator_leg_geometry": BipedALLCMAESCfg,
+        "actuator_gain_leg_geometry": BipedAGLLCMAESCfg,
     },
     "quadruped": {
         "leg_geometry": QuadrupedLLCMAESCfg,
         "actuator_leg_geometry": QuadrupedALLCMAESCfg,
+        "actuator_gain_leg_geometry": QuadrupedAGLLCMAESCfg,
     },
 }
 

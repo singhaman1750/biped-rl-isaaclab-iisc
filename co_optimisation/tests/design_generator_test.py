@@ -678,7 +678,14 @@ def test_a_pick_does_not_change_the_baseline_gains_of_its_joint(family, out_dir)
             act = gen._actuator_params(spec, _all_gains(family))[group]
             assert (act["stiffness"], act["damping"]) == BASELINE_GAINS[family][group], (group, entry.name)
             assert act["velocity_limit_sim"] == U.VELOCITY_LIMIT_SIM_FACTOR * act["velocity_limit"]
-            assert {k: v for k, v in act.items() if k not in ("stiffness", "damping", "velocity_limit_sim")} == {
+            # The housing values the actuator observations read, added with HOUSING_PARAM_KEYS, are the entry's own.
+            housing = {k: act[k] for k in U.HOUSING_PARAM_KEYS if k in act}
+            assert housing == U._housing_params(entry)
+            # A named gain also carries the baseline's gain as its reference, which actuatorGainObs divides by.
+            assert (act["reference_stiffness"], act["reference_damping"]) == BASELINE_GAINS[family][group]
+            skip = ("stiffness", "damping", "velocity_limit_sim", "reference_stiffness", "reference_damping",
+                    *U.HOUSING_PARAM_KEYS)
+            assert {k: v for k, v in act.items() if k not in skip} == {
                 k: float(v) for k, v in entry.sim_params().items()}
 
 
