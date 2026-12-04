@@ -7,10 +7,9 @@ redraws those designs until every filter passes them. See plans/design_filtering
 
 from __future__ import annotations
 
+import numpy as np
 import xml.etree.ElementTree as ET
 from abc import ABC, abstractmethod
-
-import numpy as np
 
 GRAVITY = 9.81
 
@@ -468,8 +467,8 @@ class ActuatorAdequacyFilter(FilterBase):
         if any(m.topology() != models[0].topology() for m in models[1:]):
             raise ValueError("the documents of one population must share one topology")
         stance = standing_statics(models, np.zeros((len(models), 1, len(models[0].joint_names))))
-        tau = np.abs(stance["torque"][:, 0])                                            # (D, J)
-        limit = _stack(models, "limit")                                                 # (D, J)
+        tau = np.abs(stance["torque"][:, 0])    # (D, J)
+        limit = _stack(models, "limit")         # (D, J)
         classes = np.array(models[0].joint_classes)
         out, failed = {}, np.zeros(len(models), dtype=bool)
         for name in sorted(set(classes)):
